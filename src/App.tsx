@@ -7694,7 +7694,6 @@ export default function App() {
         ) : (
           <LoginModal
             currentUserId={null}
-            users={store.users}
             isOpen={true}
             onLoginUser={handleLoginUser}
             onCredentialLogin={handleCredentialLogin}
@@ -8344,33 +8343,6 @@ export default function App() {
               <RefreshCw className={`w-3.5 h-3.5 text-[#556B82] ${isRefreshing ? 'animate-spin' : ''}`} />
               <span className="hidden xl:inline">Refresh</span>
             </button>
-
-            <div className="flex items-center gap-1.5">
-              <label htmlFor="quick-role-select" className="hidden 2xl:inline text-[11px] font-medium text-[#556B82]">
-                Operator
-              </label>
-              <select
-                id="quick-role-select"
-                value={activeUser.id}
-                onChange={(e) => {
-                  const chosen = store.users.find((u) => u.id === e.target.value);
-                  if (chosen) handleLoginUser(chosen);
-                }}
-                className="px-2.5 py-1.5 text-xs font-medium text-[#1D2D3E] bg-[#F5F7FA] border border-[#D4DEE9] hover:border-[#9CC8FF] rounded-lg focus:outline-none focus:border-[#0070F2] max-w-[135px] sm:max-w-[210px]"
-              >
-                {store.users
-                  .filter((u) => u.isActive)
-                  .map((u) => {
-                    const uRoles = getUserRoles(u);
-                    const roleText = uRoles.map((r) => ROLE_META[r].shortLabel).join('+');
-                    return (
-                      <option key={u.id} value={u.id}>
-                        {roleText} · {u.name} ({u.position})
-                      </option>
-                    );
-                  })}
-              </select>
-            </div>
 
             {canAccessNotifications && (
               <div className="relative" ref={notificationsRef}>
@@ -9362,7 +9334,6 @@ export default function App() {
       {/* Role & Operator Switcher Modal */}
       <LoginModal
         currentUserId={activeUser.id}
-        users={store.users}
         isOpen={isRoleSwitcherOpen}
         onLoginUser={handleLoginUser}
         onCredentialLogin={handleCredentialLogin}

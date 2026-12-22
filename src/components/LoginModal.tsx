@@ -11,10 +11,9 @@ import { UserAccount } from '../types/inventory';
 
 interface LoginModalProps {
   currentUserId: string | null;
-  users: UserAccount[];
   isOpen: boolean;
   onLoginUser: (user: UserAccount) => void;
-  onCredentialLogin?: (payload: {
+  onCredentialLogin: (payload: {
     username: string;
     password: string;
   }) => Promise<{ ok: boolean; user?: UserAccount; state?: unknown; error?: string }>;
@@ -28,7 +27,6 @@ interface LoginModalProps {
 
 export const LoginModal: React.FC<LoginModalProps> = ({
   currentUserId,
-  users,
   isOpen,
   onLoginUser,
   onCredentialLogin,
@@ -104,40 +102,17 @@ export const LoginModal: React.FC<LoginModalProps> = ({
       return;
     }
 
-    if (onCredentialLogin) {
-      const result = await onCredentialLogin({
-        username: username.trim(),
-        password,
-      });
-      if (!result.ok || !result.user) {
-        setError(result.error || 'Invalid username or password.');
-        return;
-      }
-      setUsername('');
-      resetTransientState();
-      onLoginUser(result.user);
+    const result = await onCredentialLogin({
+      username: username.trim(),
+      password,
+    });
+    if (!result.ok || !result.user) {
+      setError(result.error || 'Invalid username or password.');
       return;
     }
-
-    const matched = users.find(
-      (u) => u.username.toLowerCase() === username.trim().toLowerCase()
-    );
-    if (!matched) {
-      setError('Invalid username or password. Check credentials or contact Plant Admin.');
-      return;
-    }
-    if (!matched.isActive) {
-      setError(`Account "${matched.username}" has been disabled by Plant Admin.`);
-      return;
-    }
-    if (matched.password !== password) {
-      setError('Incorrect password for this operator account.');
-      return;
-    }
-
     setUsername('');
     resetTransientState();
-    onLoginUser(matched);
+    onLoginUser(result.user);
   };
 
   return (
@@ -259,7 +234,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                 setError(null);
                 setSuccessMsg(null);
               }}
-              placeholder="e.g., vikram.store"
+              placeholder="Username"
               autoComplete="username"
               className="w-full px-3 py-2 text-sm font-mono border border-[#CBD5E1] rounded-lg focus:outline-none focus:border-[#0070F2]"
               required
@@ -356,39 +331,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             <ArrowRight className="w-4 h-4" />
           </button>
 
-          <div className="pt-3 border-t border-slate-200 text-[11px] text-slate-600 space-y-2">
-            <div className="font-semibold text-slate-800">
-              Department Logins · MPKS / MPKP / MPKW
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1 font-mono text-[10.5px] text-slate-600 bg-slate-50 border border-slate-200 rounded-md p-2.5">
-              <div className="truncate">
-                <span className="text-slate-400">Store Inward:</span> vikram.store / store123
-              </div>
-              <div className="truncate">
-                <span className="text-slate-400">Store Issue:</span> arjun.store / store234
-              </div>
-              <div className="truncate">
-                <span className="text-slate-400">Prod (MPKP):</span> ramesh.prod / prod123
-              </div>
-              <div className="truncate">
-                <span className="text-slate-400">Whse (MPKW):</span> suresh.warehouse / warehouse123
-              </div>
-              <div className="truncate">
-                <span className="text-slate-400">Quality QC:</span> anita.quality / quality123
-              </div>
-              <div className="truncate">
-                <span className="text-slate-400">Planning:</span> priya.plan / plan123
-              </div>
-              <div className="truncate">
-                <span className="text-slate-400">Plant Admin:</span> rajesh.admin / admin123
-              </div>
-              <div className="truncate">
-                <span className="text-slate-400">Director:</span> sanjay.director / director123
-              </div>
-              <div className="truncate">
-                <span className="text-slate-400">Viewer:</span> meera.viewer / viewer123
-              </div>
-            </div>
+          <div className="pt-3 border-t border-slate-200 text-[11px] text-slate-600">
+            Use the username and password assigned to your account.
           </div>
         </form>
       </div>

@@ -8,12 +8,20 @@ import pg from 'pg';
 import bcrypt from 'bcryptjs';
 import {
   authorizeStateUpdate,
+  filterReadableState,
   isAllowedSetupIp,
   normalizeIp,
   persistedStateMatches,
+  prepareStateUpdate,
   revisionMatches,
   validExpectedRevision,
 } from './server/statePolicy.js';
+import {
+  authenticateAccount,
+  readSessionToken,
+  requireSession,
+  SessionRegistry,
+} from './server/authSecurity.js';
 
 const { Pool } = pg;
 const port = Number(process.env.PORT || 3000);
@@ -34,16 +42,8 @@ const pool = new Pool({
   connectionTimeoutMillis: 5_000,
 });
 
-type Session = {
-  userId: string;
-  username: string;
-  name: string;
-  role: string;
-  roles: string[];
-  createdAt: number;
-};
-
-const sessions = new Map<string, Session>();
+const sessions = new SessionRegistry();
+const requireAuthenticatedSession = requireSession(sessions);
 const loginFailures = new Map<string, { count: number; retryAt: number }>();
 
 async function migrate(): Promise<void> {
@@ -258,22 +258,14 @@ function startServer(): void {
         [adminId]
       );
       await client.query('COMMIT');
-      const sessionToken = crypto.randomBytes(32).toString('base64url');
-      sessions.set(sessionToken, {
+      const { token: sessionToken } = sessions.create({
         userId: adminId,
         username,
         name,
         role: 'admin',
         roles: ['admin'],
-        createdAt: Date.now(),
       });
-      const secureCookie =
-        String(process.env.ALLOWED_ORIGIN || '').startsWith('https://') ||
-        request.headers['x-forwarded-proto'] === 'https';
-      response.setHeader(
-        'Set-Cookie',
-        `erp_session=${sessionToken}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${12 * 60 * 60}${secureCookie ? '; Secure' : ''}`
-      );
+      writeSessionCookie(response, request, sessionToken);
       await addAudit(adminId, username, 'INITIAL_ADMIN_CREATED', {});
       response.json({
         ok: true,
@@ -290,6 +282,9 @@ function startServer(): void {
   });
 
   app.post('/api/auth/login', async (request, response, next) => {
+    let client: pg.PoolClient | null = null;
+    let transactionOpen = false;
+    let issuedToken: string | null = null;
     try {
       const username = String(request.body?.username || '').trim();
       const password = String(request.body?.password || '');
@@ -306,60 +301,54 @@ function startServer(): void {
       if (failure && failure.retryAt <= Date.now()) {
         loginFailures.delete(failureKey);
       }
-      const auth = await pool.query(
+      client = await pool.connect();
+      await client.query('BEGIN');
+      transactionOpen = true;
+      const auth = await client.query(
         `SELECT id, username, password_hash, is_active, role, roles, name,
                 employee_code, position, department
-         FROM erp_auth_users WHERE lower(username) = lower($1)`,
+         FROM erp_auth_users WHERE lower(username) = lower($1) FOR UPDATE`,
         [username]
       );
       if (auth.rowCount === 0) {
+        await client.query('ROLLBACK');
+        transactionOpen = false;
         recordLoginFailure(request, username);
         await addAudit(null, username, 'LOGIN_FAILED', { reason: 'unknown_user' });
         response.status(401).json({ error: 'Invalid username or password' });
         return;
       }
       const row = auth.rows[0];
-      if (!row.is_active) {
+      const credentialResult = await authenticateAccount(row, password);
+      if (credentialResult === 'disabled') {
+        await client.query('ROLLBACK');
+        transactionOpen = false;
         recordLoginFailure(request, username);
         response.status(403).json({ error: 'Account is disabled' });
         return;
       }
-      let valid = false;
-      if (String(row.password_hash).startsWith('$2')) {
-        valid = await bcrypt.compare(password, row.password_hash);
-      } else {
-        valid = password === row.password_hash;
-        if (valid) {
-          await pool.query('UPDATE erp_auth_users SET password_hash = $1 WHERE id = $2', [
-            await bcrypt.hash(password, 12),
-            row.id,
-          ]);
-        }
-      }
-      if (!valid) {
+      if (credentialResult !== 'valid') {
+        await client.query('ROLLBACK');
+        transactionOpen = false;
         recordLoginFailure(request, username);
         await addAudit(row.id, row.username, 'LOGIN_FAILED', { reason: 'bad_password' });
         response.status(401).json({ error: 'Invalid username or password' });
         return;
       }
-      const token = crypto.randomBytes(32).toString('base64url');
       const roles = Array.isArray(row.roles) ? row.roles : [];
-      sessions.set(token, {
+      const { token } = sessions.create({
         userId: row.id,
         username: row.username,
         name: row.name,
         role: row.role,
         roles: roles.length > 0 ? roles : [row.role],
-        createdAt: Date.now(),
       });
+      issuedToken = token;
+      await client.query('COMMIT');
+      transactionOpen = false;
+      sessions.revoke(readSessionToken(request));
       loginFailures.delete(`${request.ip}:${username.toLowerCase()}`);
-      const secureCookie =
-        String(process.env.ALLOWED_ORIGIN || '').startsWith('https://') ||
-        request.headers['x-forwarded-proto'] === 'https';
-      response.setHeader(
-        'Set-Cookie',
-        `erp_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${12 * 60 * 60}${secureCookie ? '; Secure' : ''}`
-      );
+      writeSessionCookie(response, request, token);
       await addAudit(row.id, row.username, 'LOGIN_SUCCESS', {});
       response.json({
         ok: true,
@@ -376,26 +365,26 @@ function startServer(): void {
         },
       });
     } catch (error) {
+      if (transactionOpen && client) await client.query('ROLLBACK');
+      if (issuedToken) sessions.revoke(issuedToken);
       next(error);
+    } finally {
+      client?.release();
     }
   });
 
-  app.post('/api/auth/logout', requireSession, (request, response) => {
-    const token = readSessionToken(request);
-    if (token) sessions.delete(token);
-    const secureCookie =
-      String(process.env.ALLOWED_ORIGIN || '').startsWith('https://') ||
-      request.headers['x-forwarded-proto'] === 'https';
-    response.setHeader(
-      'Set-Cookie',
-      `erp_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secureCookie ? '; Secure' : ''}`
-    );
+  app.post('/api/auth/logout', requireAuthenticatedSession, (request, response) => {
+    sessions.revoke(readSessionToken(request));
+    writeSessionCookie(response, request, null);
     response.json({ ok: true });
   });
 
   app.post('/api/auth/password', async (request, response, next) => {
+    let client: pg.PoolClient | null = null;
+    let transactionOpen = false;
+    let replacementToken: string | null = null;
     try {
-      const session = getSession(request);
+      const session = sessions.getFromRequest(request);
       const username = String(request.body?.username || '').trim();
       const currentPassword = String(request.body?.currentPassword || '');
       const newPassword = String(request.body?.newPassword || '');
@@ -415,40 +404,64 @@ function startServer(): void {
         response.status(400).json({ error: 'Username is required.' });
         return;
       }
-      const auth = await pool.query(
+      client = await pool.connect();
+      await client.query('BEGIN');
+      transactionOpen = true;
+      const auth = await client.query(
         `SELECT id, username, password_hash, is_active
          FROM erp_auth_users
-         WHERE ${session ? 'id = $1' : 'lower(username) = lower($1)'}`,
+         WHERE ${session ? 'id = $1' : 'lower(username) = lower($1)'} FOR UPDATE`,
         [session ? session.userId : username]
       );
       if (auth.rowCount === 0) {
+        await client.query('ROLLBACK');
+        transactionOpen = false;
         response.status(401).json({ error: 'Current password is incorrect.' });
         return;
       }
       if (!auth.rows[0].is_active) {
+        await client.query('ROLLBACK');
+        transactionOpen = false;
         response.status(403).json({ error: 'This account is disabled.' });
         return;
       }
-      const hash = auth.rows[0].password_hash;
-      const valid = String(hash).startsWith('$2')
-        ? await bcrypt.compare(currentPassword, hash)
-        : currentPassword === hash;
-      if (!valid) {
+      if (session && !sessions.getFromRequest(request)) {
+        await client.query('ROLLBACK');
+        transactionOpen = false;
+        response.status(401).json({ error: 'Authentication required' });
+        return;
+      }
+      const credentialResult = await authenticateAccount(auth.rows[0], currentPassword);
+      if (credentialResult !== 'valid') {
+        await client.query('ROLLBACK');
+        transactionOpen = false;
         response.status(401).json({ error: 'Current password is incorrect.' });
         return;
       }
-      await pool.query(
+      await client.query(
         'UPDATE erp_auth_users SET password_hash = $1, updated_at = NOW() WHERE id = $2',
         [await bcrypt.hash(newPassword, 12), auth.rows[0].id]
       );
+      const rotatedSession = sessions.rotateUserSessions(
+        auth.rows[0].id,
+        session?.userId === auth.rows[0].id ? session : null
+      );
+      replacementToken = rotatedSession?.token || null;
+      await client.query('COMMIT');
+      transactionOpen = false;
+      writeSessionCookie(response, request, replacementToken);
       await addAudit(auth.rows[0].id, auth.rows[0].username, 'PASSWORD_CHANGED', {});
       response.json({ ok: true });
     } catch (error) {
+      if (transactionOpen && client) await client.query('ROLLBACK');
+      if (replacementToken) sessions.revoke(replacementToken);
       next(error);
+    } finally {
+      client?.release();
     }
   });
 
-  app.get('/api/state', requireSession, async (_request, response, next) => {
+  app.get('/api/state', requireAuthenticatedSession, async (request, response, next) => {
     try {
       const result = await pool.query(
         'SELECT state_json, revision, updated_at FROM erp_app_state WHERE id = 1'
@@ -457,8 +470,22 @@ function startServer(): void {
         response.status(404).json({ error: 'ERP state not initialized' });
         return;
       }
+      const session = sessions.getFromRequest(request);
+      if (!session) {
+        response.status(401).json({ error: 'Authentication required' });
+        return;
+      }
       response.json({
-        state: result.rows[0].state_json,
+        state: filterReadableState(
+          sanitizeStatePasswords(result.rows[0].state_json),
+          {
+            userId: session.userId,
+            username: session.username,
+            name: session.name,
+            role: session.role,
+            roles: session.roles,
+          }
+        ),
         revision: String(result.rows[0].revision),
         updatedAt: result.rows[0].updated_at,
       });
@@ -467,7 +494,7 @@ function startServer(): void {
     }
   });
 
-  app.put('/api/state', requireSession, async (request, response, next) => {
+  app.put('/api/state', requireAuthenticatedSession, async (request, response, next) => {
     const client = await pool.connect();
     try {
       const state = request.body?.state;
@@ -480,7 +507,6 @@ function startServer(): void {
         response.status(400).json({ error: 'A valid expectedRevision is required.' });
         return;
       }
-      const stateForDb = sanitizeStatePasswords(state);
       await client.query('BEGIN');
       const current = await client.query(
         'SELECT state_json, revision FROM erp_app_state WHERE id = 1 FOR UPDATE'
@@ -490,7 +516,36 @@ function startServer(): void {
         response.status(404).json({ error: 'ERP state not initialized' });
         return;
       }
-      const session = getSession(request)!;
+      const session = sessions.getFromRequest(request);
+      if (!session) {
+        await client.query('ROLLBACK');
+        response.status(401).json({ error: 'Authentication required' });
+        return;
+      }
+      const actor = {
+        userId: session.userId,
+        username: session.username,
+        name: session.name,
+        role: session.role,
+        roles: session.roles,
+      };
+      const preparedState = prepareStateUpdate(
+        current.rows[0].state_json,
+        state,
+        actor
+      );
+      if (!preparedState.allowed || !preparedState.state) {
+        await client.query('ROLLBACK');
+        response.status(403).json({
+          error: preparedState.error || 'This update is not authorized.',
+        });
+        return;
+      }
+      const authorizedState = preparedState.state;
+      const authorizedUsers = Array.isArray(authorizedState.users)
+        ? authorizedState.users
+        : [];
+      const stateForDb = sanitizeStatePasswords(authorizedState);
       const currentRevision = String(current.rows[0].revision);
       if (!revisionMatches(expectedRevision, currentRevision)) {
         await client.query('ROLLBACK');
@@ -500,10 +555,8 @@ function startServer(): void {
         });
         return;
       }
-      const authorization = authorizeStateUpdate(current.rows[0].state_json, state, {
-        userId: session.userId,
-        name: session.name,
-        roles: session.roles,
+      const authorization = authorizeStateUpdate(current.rows[0].state_json, authorizedState, {
+        ...actor,
       });
       if (!authorization.allowed) {
         await client.query('ROLLBACK');
@@ -513,11 +566,15 @@ function startServer(): void {
       if (persistedStateMatches(current.rows[0].state_json, stateForDb)) {
         const usersChanged = !persistedStateMatches(
           current.rows[0].state_json.users,
-          state.users
+          authorizedState.users
         );
-        if (usersChanged) await syncAuthUsers(client, state.users || []);
+        const invalidatedUserIds = usersChanged
+          ? await syncAuthUsers(client, authorizedUsers)
+          : new Set<string>();
         await client.query('COMMIT');
-        if (usersChanged) refreshAuthSessions(state.users || []);
+        if (usersChanged) {
+          sessions.reconcileUsers(authorizedUsers, invalidatedUserIds);
+        }
         response.json({ ok: true, revision: currentRevision });
         return;
       }
@@ -534,9 +591,9 @@ function startServer(): void {
         });
         return;
       }
-      await syncAuthUsers(client, state.users || []);
+      const invalidatedUserIds = await syncAuthUsers(client, authorizedUsers);
       await client.query('COMMIT');
-      refreshAuthSessions(state.users || []);
+      sessions.reconcileUsers(authorizedUsers, invalidatedUserIds);
       const savedRevision = String(result.rows[0].revision);
       await addAudit(session.userId, session.username, 'STATE_SAVED', {
         revision: savedRevision,
@@ -575,33 +632,18 @@ function recordLoginFailure(request: Request, username: string): void {
   });
 }
 
-function readSessionToken(request: Request): string | null {
-  const cookie = request.headers.cookie || '';
-  const match = cookie
-    .split(';')
-    .map((part) => part.trim())
-    .find((part) => part.startsWith('erp_session='));
-  return match ? decodeURIComponent(match.split('=', 2)[1]) : null;
-}
-
-function getSession(request: Request): Session | null {
-  const token = readSessionToken(request);
-  if (!token) return null;
-  const session = sessions.get(token);
-  if (!session) return null;
-  if (Date.now() - session.createdAt > 12 * 60 * 60 * 1000) {
-    sessions.delete(token);
-    return null;
-  }
-  return session;
-}
-
-function requireSession(request: Request, response: Response, next: NextFunction): void {
-  if (!getSession(request)) {
-    response.status(401).json({ error: 'Authentication required' });
-    return;
-  }
-  next();
+function writeSessionCookie(
+  response: Response,
+  request: Request,
+  token: string | null
+): void {
+  const secureCookie =
+    String(process.env.ALLOWED_ORIGIN || '').startsWith('https://') ||
+    request.headers['x-forwarded-proto'] === 'https';
+  response.setHeader(
+    'Set-Cookie',
+    `erp_session=${token ? encodeURIComponent(token) : ''}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${token ? 12 * 60 * 60 : 0}${secureCookie ? '; Secure' : ''}`
+  );
 }
 
 function sanitizeStatePasswords(state: Record<string, unknown>): Record<string, unknown> {
@@ -621,8 +663,12 @@ function sanitizeStatePasswords(state: Record<string, unknown>): Record<string, 
   };
 }
 
-async function syncAuthUsers(client: pg.PoolClient, users: unknown[]): Promise<void> {
+async function syncAuthUsers(
+  client: pg.PoolClient,
+  users: unknown[]
+): Promise<Set<string>> {
   const savedUserIds: string[] = [];
+  const invalidatedUserIds = new Set<string>();
   for (const rawUser of users) {
     if (!rawUser || typeof rawUser !== 'object') continue;
     const user = rawUser as Record<string, unknown>;
@@ -636,6 +682,7 @@ async function syncAuthUsers(client: pg.PoolClient, users: unknown[]): Promise<v
         ? plainPassword
         : await bcrypt.hash(plainPassword, 12)
       : null;
+    if (plainPassword) invalidatedUserIds.add(id);
 
     if (!passwordHash) {
       const existing = await client.query('SELECT id FROM erp_auth_users WHERE id = $1', [id]);
@@ -707,29 +754,7 @@ async function syncAuthUsers(client: pg.PoolClient, users: unknown[]): Promise<v
   await client.query('UPDATE erp_auth_users SET is_active = FALSE WHERE NOT (id = ANY($1::text[]))', [
     savedUserIds,
   ]);
-}
-
-function refreshAuthSessions(users: unknown[]): void {
-  const usersById = new Map<string, Record<string, unknown>>();
-  for (const rawUser of users) {
-    if (!rawUser || typeof rawUser !== 'object') continue;
-    const user = rawUser as Record<string, unknown>;
-    const id = String(user.id || '');
-    if (id) usersById.set(id, user);
-  }
-  for (const [token, session] of sessions) {
-    const user = usersById.get(session.userId);
-    if (!user || !user.isActive) {
-      sessions.delete(token);
-      continue;
-    }
-    session.username = String(user.username || session.username);
-    session.role = String(user.role || 'viewer');
-    session.roles =
-      Array.isArray(user.roles) && user.roles.length > 0
-        ? user.roles.map(String)
-        : [session.role];
-  }
+  return invalidatedUserIds;
 }
 
 async function addAudit(

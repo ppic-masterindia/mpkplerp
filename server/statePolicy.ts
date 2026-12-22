@@ -92,12 +92,53 @@ export interface StateActor {
   userId: string;
   name: string;
   roles: readonly string[];
+  username?: string;
+  role?: string;
 }
 
 export interface StatePolicyResult {
   allowed: boolean;
   error?: string;
 }
+
+const adminOnlyStateFields = [
+  'poRetentionMonths',
+  'poAutoDeleteEnabled',
+  'txnRetentionMonths',
+  'txnAutoDeleteEnabled',
+  'lastPoCleanupAt',
+  'lastPoCleanupCount',
+  'lastTxnCleanupAt',
+  'lastTxnCleanupCount',
+  'skipDemoSeed',
+] as const;
+
+const sharedReadRoles: readonly ErpRole[] = [
+  'director',
+  'planning',
+  'store',
+  'quality',
+  'production',
+  'warehouse',
+  'viewer',
+];
+
+const readableSectionRoles: Record<string, readonly ErpRole[]> = {
+  bomItems: sharedReadRoles,
+  customerProfiles: ['admin', 'director', 'planning', 'production', 'warehouse', 'viewer'],
+  fgConfirmations: sharedReadRoles,
+  materials: sharedReadRoles,
+  plannedOrders: ['admin', 'director', 'planning', 'production', 'store', 'viewer'],
+  productionOrders: sharedReadRoles,
+  purchaseOrders: ['admin', 'director', 'planning', 'store', 'viewer'],
+  salesOrders: ['admin', 'director', 'planning', 'production', 'warehouse', 'viewer'],
+  sfgBomItems: sharedReadRoles,
+  sfgConfirmations: sharedReadRoles,
+  supplierProfiles: ['admin', 'director', 'planning', 'store'],
+  transactions: sharedReadRoles,
+};
+
+const notificationRoles: readonly ErpRole[] = ['admin', 'director', 'planning'];
 
 export function validExpectedRevision(expected: unknown): expected is string {
   return typeof expected === 'string' && /^[1-9]\d*$/.test(expected);
@@ -118,6 +159,133 @@ export function normalizeIp(address: string): string {
 export function isAllowedSetupIp(address: string, allowedIps: readonly string[]): boolean {
   const normalizedAddress = normalizeIp(address);
   return allowedIps.some((ip) => normalizeIp(ip) === normalizedAddress);
+}
+
+export function filterReadableState(value: unknown, actor: StateActor): StateRecord {
+  if (!isRecord(value)) return {};
+
+  const state = { ...value };
+  const roles = new Set(actor.roles);
+  const isAdmin = roles.has('admin');
+
+  state.activeRole = null;
+  state.activeUserId = null;
+  state.users = Array.isArray(value.users)
+    ? value.users
+        .filter((rawUser) => {
+          if (!isRecord(rawUser)) return false;
+          return isAdmin || String(rawUser.id || '') === actor.userId;
+        })
+        .map((rawUser) => {
+          if (!isRecord(rawUser)) return rawUser;
+          const user: StateRecord = { ...rawUser, password: '' };
+          if (isAdmin || String(user.id || '') !== actor.userId) return user;
+          return {
+            ...user,
+            username: actor.username || user.username,
+            name: actor.name,
+            role: actor.role || user.role,
+            roles: [...actor.roles],
+          };
+        })
+    : [];
+
+  for (const [section, allowedRoles] of Object.entries(readableSectionRoles)) {
+    if (!isAdmin && !allowedRoles.some((role) => roles.has(role))) {
+      state[section] = [];
+    }
+  }
+
+  if (Array.isArray(value.notifications)) {
+    state.notifications = value.notifications.filter((rawNotification) => {
+      return isRecord(rawNotification) && canActorReadNotification(rawNotification, roles);
+    });
+  } else {
+    state.notifications = [];
+  }
+
+  if (!isAdmin) {
+    for (const field of adminOnlyStateFields) delete state[field];
+    state.poAutoDeleteEnabled = false;
+    state.txnAutoDeleteEnabled = false;
+  }
+
+  return state;
+}
+
+export function prepareStateUpdate(
+  currentValue: unknown,
+  incomingValue: unknown,
+  actor: StateActor
+): { allowed: boolean; state?: StateRecord; error?: string } {
+  if (!isRecord(currentValue) || !isRecord(incomingValue)) {
+    return { allowed: false, error: 'Valid ERP state is required.' };
+  }
+  const roles = new Set(actor.roles);
+  if (roles.has('admin')) return { allowed: true, state: incomingValue };
+
+  const readableCurrent = filterReadableState(currentValue, actor);
+  const state = { ...incomingValue };
+
+  if (stableJson(state.users) !== stableJson(readableCurrent.users)) {
+    return { allowed: false, error: 'Only an administrator can manage user accounts.' };
+  }
+  state.users = currentValue.users;
+
+  for (const [section, allowedRoles] of Object.entries(readableSectionRoles)) {
+    if (allowedRoles.some((role) => roles.has(role))) continue;
+    if (stableJson(state[section]) !== stableJson(readableCurrent[section])) {
+      return { allowed: false, error: `Your account cannot change ${section}.` };
+    }
+    state[section] = currentValue[section];
+  }
+
+  for (const field of adminOnlyStateFields) {
+    const incomingHasField = Object.prototype.hasOwnProperty.call(state, field);
+    const readableHasField = Object.prototype.hasOwnProperty.call(readableCurrent, field);
+    if (
+      incomingHasField &&
+      (!readableHasField || stableJson(state[field]) !== stableJson(readableCurrent[field]))
+    ) {
+      return { allowed: false, error: 'Only an administrator can change ERP system settings.' };
+    }
+    if (Object.prototype.hasOwnProperty.call(currentValue, field)) {
+      state[field] = currentValue[field];
+    } else {
+      delete state[field];
+    }
+  }
+
+  if (!Array.isArray(currentValue.notifications) || !Array.isArray(state.notifications)) {
+    return { allowed: false, error: 'Notification data must remain a list.' };
+  }
+  const hiddenNotificationIds = new Set(
+    currentValue.notifications
+      .filter(isRecord)
+      .filter((notification) => !canActorReadNotification(notification, roles))
+      .map((notification) => String(notification.id || ''))
+  );
+  if (
+    state.notifications.some(
+      (notification) =>
+        isRecord(notification) && hiddenNotificationIds.has(String(notification.id || ''))
+    )
+  ) {
+    return { allowed: false, error: 'Your account cannot access that notification.' };
+  }
+  const incomingNotificationIds = new Set(
+    state.notifications.filter(isRecord).map((notification) => String(notification.id || ''))
+  );
+  state.notifications = [
+    ...state.notifications,
+    ...currentValue.notifications.filter(
+      (notification) =>
+        isRecord(notification) && hiddenNotificationIds.has(String(notification.id || '')) &&
+        !incomingNotificationIds.has(String(notification.id || ''))
+    ),
+  ];
+
+  return { allowed: true, state };
 }
 
 export function authorizeStateUpdate(
@@ -150,11 +318,7 @@ export function authorizeStateUpdate(
     if (section === 'materials') continue;
     if (section === 'transactions') continue;
     if (section === 'notifications') continue;
-    if (
-      ['poRetentionMonths', 'poAutoDeleteEnabled', 'txnRetentionMonths', 'txnAutoDeleteEnabled',
-        'lastPoCleanupAt', 'lastPoCleanupCount', 'lastTxnCleanupAt', 'lastTxnCleanupCount',
-        'skipDemoSeed'].includes(section)
-    ) {
+    if (adminOnlyStateFields.includes(section as (typeof adminOnlyStateFields)[number])) {
       return { allowed: false, error: 'Only an administrator can change ERP system settings.' };
     }
     const allowedRoles = sectionRoles[section];
@@ -438,6 +602,22 @@ function omitFields(record: StateRecord, omittedFields: Set<string>): StateRecor
 
 function stringArray(value: unknown): string[] {
   return Array.isArray(value) ? value.map(String) : [];
+}
+
+function canActorReadNotification(
+  notification: StateRecord,
+  roles: ReadonlySet<string>
+): boolean {
+  if (roles.has('admin')) return true;
+  if (!notificationRoles.some((role) => roles.has(role))) return false;
+  if (notification.type === 'PO_DELETE_APPROVAL') return false;
+  if (roles.has('director')) return true;
+  return (
+    roles.has('planning') &&
+    (notification.type === 'STOCK_BELOW_MSL' ||
+      (Array.isArray(notification.targetRoles) &&
+        notification.targetRoles.includes('planning')))
+  );
 }
 
 function stableJson(value: unknown): string {

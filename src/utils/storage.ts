@@ -54,47 +54,6 @@ import {
   getSfgReplacedRmCodesForFg,
 } from './sfgBom';
 
-const VALID_ROLES = new Set<Role>([
-  'admin',
-  'director',
-  'planning',
-  'store',
-  'quality',
-  'production',
-  'warehouse',
-  'viewer',
-]);
-
-function isValidRole(val: unknown): val is Role {
-  return typeof val === 'string' && VALID_ROLES.has(val as Role);
-}
-
-function mergeDefaultDepartmentUsers(existing: UserAccount[]): {
-  users: UserAccount[];
-  changed: boolean;
-} {
-  const existingUsernames = new Set(existing.map((u) => u.username.toLowerCase()));
-  const additions: UserAccount[] = [];
-  for (let i = 0; i < INITIAL_USERS.length; i += 1) {
-    const seed = INITIAL_USERS[i];
-    if (!existingUsernames.has(seed.username.toLowerCase())) {
-      // Auto-provision Director, Store keeper, Quality, Production, Planning, Warehouse logins
-      if (
-        seed.role === 'director' ||
-        seed.role === 'quality' ||
-        seed.role === 'production' ||
-        seed.role === 'planning' ||
-        seed.role === 'warehouse' ||
-        seed.username === 'arjun.store'
-      ) {
-        additions.push(seed);
-      }
-    }
-  }
-  if (additions.length === 0) return { users: existing, changed: false };
-  return { users: [...existing, ...additions], changed: true };
-}
-
 function mergeDefaultFgMaterials(existing: RawMaterial[]): {
   materials: RawMaterial[];
   changed: boolean;
@@ -108,7 +67,6 @@ function mergeDefaultFgMaterials(existing: RawMaterial[]): {
 }
 
 const LEGACY_STORAGE_KEY = 'apex_cookware_rms_v1';
-const SESSION_STORAGE_KEY = 'apex_cookware_session_v1';
 const IDB_NAME = 'mpee_kitchenette_rms_db';
 const IDB_VERSION = 1;
 
@@ -487,6 +445,31 @@ function createInitialState(): PersistedStoreState {
   };
 }
 
+function createUnauthenticatedState(): PersistedStoreState {
+  return {
+    materials: [],
+    transactions: [],
+    users: [],
+    notifications: [],
+    purchaseOrders: [],
+    salesOrders: [],
+    plannedOrders: [],
+    productionOrders: [],
+    fgConfirmations: [],
+    sfgConfirmations: [],
+    customerProfiles: [],
+    supplierProfiles: [],
+    bomItems: [],
+    sfgBomItems: [],
+    activeRole: null,
+    activeUserId: null,
+    poRetentionMonths: DEFAULT_PO_RETENTION_MONTHS,
+    poAutoDeleteEnabled: true,
+    txnRetentionMonths: DEFAULT_TXN_RETENTION_MONTHS,
+    txnAutoDeleteEnabled: true,
+  };
+}
+
 function readLegacyLocalStorage(): PersistedStoreState | null {
   try {
     const raw = window.localStorage.getItem(LEGACY_STORAGE_KEY);
@@ -500,7 +483,7 @@ function readLegacyLocalStorage(): PersistedStoreState | null {
       : INITIAL_TRANSACTIONS;
     const rawUsers: UserAccount[] =
       Array.isArray(parsed.users) && parsed.users.length > 0 ? parsed.users : INITIAL_USERS;
-    const users = mergeDefaultDepartmentUsers(rawUsers).users;
+    const users = rawUsers;
     const notifications: AdminNotification[] = Array.isArray(parsed.notifications)
       ? parsed.notifications
       : [];
@@ -534,14 +517,6 @@ function readLegacyLocalStorage(): PersistedStoreState | null {
     const sfgBomItems: SfgBomItem[] = Array.isArray(parsed.sfgBomItems)
       ? parsed.sfgBomItems
       : [];
-    const activeRole: Role | null = isValidRole(parsed.activeRole) ? parsed.activeRole : null;
-    let activeUserId: string | null =
-      typeof parsed.activeUserId === 'string' && users.some((u) => u.id === parsed.activeUserId)
-        ? parsed.activeUserId
-        : null;
-    if (activeRole && !activeUserId) {
-      activeUserId = users.find((u) => u.role === activeRole && u.isActive)?.id || null;
-    }
     const rawState: PersistedStoreState = {
       materials,
       transactions,
@@ -557,8 +532,8 @@ function readLegacyLocalStorage(): PersistedStoreState | null {
       supplierProfiles,
       bomItems,
       sfgBomItems,
-      activeRole,
-      activeUserId,
+      activeRole: null,
+      activeUserId: null,
       skipDemoSeed: Boolean(parsed.skipDemoSeed),
       poRetentionMonths: normalizeRetentionMonths(
         parsed.poRetentionMonths,
@@ -584,31 +559,6 @@ function readLegacyLocalStorage(): PersistedStoreState | null {
     const compacted = compactLegacyOrderNumbers(rawState);
     const poPruned = pruneExpiredPurchaseOrders(compacted.state);
     return pruneExpiredTransactions(poPruned.state).state;
-  } catch {
-    return null;
-  }
-}
-
-function saveLightweightSession(activeRole: Role | null, activeUserId: string | null): void {
-  try {
-    window.localStorage.setItem(
-      SESSION_STORAGE_KEY,
-      JSON.stringify({ activeRole, activeUserId })
-    );
-  } catch {
-    // ignore small session write errors
-  }
-}
-
-function readLightweightSession(): { activeRole: Role | null; activeUserId: string | null } | null {
-  try {
-    const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { activeRole?: unknown; activeUserId?: unknown };
-    const activeRole: Role | null = isValidRole(parsed.activeRole) ? parsed.activeRole : null;
-    const activeUserId: string | null =
-      typeof parsed.activeUserId === 'string' ? parsed.activeUserId : null;
-    return { activeRole, activeUserId };
   } catch {
     return null;
   }
@@ -731,11 +681,6 @@ async function replaceAllInDatabase(state: PersistedStoreState): Promise<void> {
   metaStore.put({ key: 'initialized', value: true });
   metaStore.put({ key: 'skipDemoSeed', value: Boolean(state.skipDemoSeed) });
   metaStore.put({
-    key: 'session',
-    activeRole: state.activeRole,
-    activeUserId: state.activeUserId,
-  });
-  metaStore.put({
     key: 'notifications',
     items: state.notifications,
   });
@@ -807,7 +752,6 @@ async function replaceAllInDatabase(state: PersistedStoreState): Promise<void> {
   });
 
   await idbTransactionDone(tx);
-  saveLightweightSession(state.activeRole, state.activeUserId);
 }
 
 function diffByReference<T extends { id: string }>(prev: T[], next: T[]) {
@@ -863,9 +807,6 @@ async function applyIncrementalSync(
     prev.txnAutoDeleteEnabled !== next.txnAutoDeleteEnabled ||
     prev.lastTxnCleanupAt !== next.lastTxnCleanupAt ||
     prev.lastTxnCleanupCount !== next.lastTxnCleanupCount;
-  const sessionChanged =
-    prev.activeRole !== next.activeRole || prev.activeUserId !== next.activeUserId;
-
   if (
     !materialsChanged &&
     !transactionsChanged &&
@@ -883,8 +824,7 @@ async function applyIncrementalSync(
     !sfgBomItemsChanged &&
     !skipDemoSeedChanged &&
     !poRetentionChanged &&
-    !txnRetentionChanged &&
-    !sessionChanged
+    !txnRetentionChanged
   ) {
     return;
   }
@@ -1037,15 +977,6 @@ async function applyIncrementalSync(
     });
   }
 
-  if (sessionChanged) {
-    metaStore.put({
-      key: 'session',
-      activeRole: next.activeRole,
-      activeUserId: next.activeUserId,
-    });
-    saveLightweightSession(next.activeRole, next.activeUserId);
-  }
-
   await idbTransactionDone(tx);
 }
 
@@ -1069,7 +1000,6 @@ async function initBrowserStoreStateAsync(): Promise<PersistedStoreState> {
     const [
       initMeta,
       skipDemoSeedMeta,
-      sessionMeta,
       orderMeta,
       notificationsMeta,
       purchaseOrdersMeta,
@@ -1094,9 +1024,6 @@ async function initBrowserStoreStateAsync(): Promise<PersistedStoreState> {
       idbRequestToPromise<{ key: string; value?: boolean } | undefined>(
         tx.objectStore(STORE_META).get('skipDemoSeed')
       ),
-      idbRequestToPromise<
-        { key: string; activeRole?: Role | null; activeUserId?: string | null } | undefined
-      >(tx.objectStore(STORE_META).get('session')),
       idbRequestToPromise<
         | {
             key: string;
@@ -1197,8 +1124,7 @@ async function initBrowserStoreStateAsync(): Promise<PersistedStoreState> {
       rawUsers && rawUsers.length > 0 ? rawUsers : INITIAL_USERS,
       orderMeta?.users
     );
-    const mergedUsersRes = mergeDefaultDepartmentUsers(orderedUsers);
-    const users = mergedUsersRes.users;
+    const users = orderedUsers;
 
     const notifications: AdminNotification[] = Array.isArray(notificationsMeta?.items)
       ? notificationsMeta.items
@@ -1244,18 +1170,6 @@ async function initBrowserStoreStateAsync(): Promise<PersistedStoreState> {
       ? sfgBomItemsMeta.items
       : [];
 
-    const lightSession = readLightweightSession();
-    const rawRole = sessionMeta?.activeRole ?? lightSession?.activeRole ?? null;
-    const activeRole: Role | null = isValidRole(rawRole) ? rawRole : null;
-
-    const rawUserId = sessionMeta?.activeUserId ?? lightSession?.activeUserId ?? null;
-    let activeUserId: string | null =
-      typeof rawUserId === 'string' && users.some((u) => u.id === rawUserId) ? rawUserId : null;
-
-    if (activeRole && !activeUserId) {
-      activeUserId = users.find((u) => u.role === activeRole && u.isActive)?.id || null;
-    }
-
     const rawLoadedState: PersistedStoreState = {
       materials,
       transactions,
@@ -1271,8 +1185,8 @@ async function initBrowserStoreStateAsync(): Promise<PersistedStoreState> {
       supplierProfiles,
       bomItems,
       sfgBomItems,
-      activeRole,
-      activeUserId,
+      activeRole: null,
+      activeUserId: null,
       skipDemoSeed,
       poRetentionMonths: normalizeRetentionMonths(
         poRetentionMeta?.poRetentionMonths,
@@ -1317,7 +1231,6 @@ async function initBrowserStoreStateAsync(): Promise<PersistedStoreState> {
       compacted.changed ||
       poPruned.changed ||
       txnPruned.changed ||
-      mergedUsersRes.changed ||
       mergedMaterialsRes.changed ||
       !purchaseOrdersMeta?.items ||
       !salesOrdersMeta?.items ||
@@ -1432,7 +1345,7 @@ export async function createInitialAdmin(
   try {
     const stateForSetup: PersistedStoreState = {
       ...state,
-      users: state.users.map((user) => ({ ...user, password: '', isActive: false })),
+      users: [],
       activeRole: null,
       activeUserId: null,
     };
@@ -1465,32 +1378,36 @@ export async function createInitialAdmin(
 export async function initStoreStateAsync(): Promise<PersistedStoreState> {
   try {
     const bootstrapResponse = await fetch('/api/bootstrap', { credentials: 'include' });
-    if (bootstrapResponse.ok) {
-      const bootstrap = await bootstrapResponse.json();
-      if (bootstrap.setupRequired) {
-        const browserState = await initBrowserStoreStateAsync();
-        return { ...browserState, activeRole: null, activeUserId: null };
-      }
-      if (!bootstrap.initialized) {
-        throw new Error('ERP setup is incomplete. Create the initial administrator first.');
-      }
-
-      const stateResponse = await fetch('/api/state', { credentials: 'include' });
-      if (stateResponse.ok) {
-        const body = await stateResponse.json();
-        if (!updateServerRevision(body.revision)) {
-          throw new Error('The ERP server returned an invalid state revision.');
-        }
-        return body.state as PersistedStoreState;
-      }
-
-      const unauthenticatedSeed = createInitialState();
-      return { ...unauthenticatedSeed, users: [] };
+    if (!bootstrapResponse.ok) {
+      console.error(`ERP bootstrap request failed with status ${bootstrapResponse.status}.`);
+      return createUnauthenticatedState();
     }
-  } catch {
-    // Fall back to the existing local cache only when the ERP server is unavailable.
+    const bootstrap = await bootstrapResponse.json();
+    if (bootstrap.setupRequired) {
+      const browserState = await initBrowserStoreStateAsync();
+      return { ...browserState, activeRole: null, activeUserId: null };
+    }
+    if (!bootstrap.initialized) {
+      console.error('ERP initialization has not been completed.');
+      return createUnauthenticatedState();
+    }
+
+    const stateResponse = await fetch('/api/state', { credentials: 'include' });
+    if (!stateResponse.ok) {
+      if (stateResponse.status !== 401) {
+        console.error(`ERP state request failed with status ${stateResponse.status}.`);
+      }
+      return createUnauthenticatedState();
+    }
+    const body = await stateResponse.json();
+    if (!updateServerRevision(body.revision)) {
+      throw new Error('The ERP server returned an invalid state revision.');
+    }
+    return body.state as PersistedStoreState;
+  } catch (error) {
+    console.error('ERP state initialization failed.', error);
+    return createUnauthenticatedState();
   }
-  return initBrowserStoreStateAsync();
 }
 
 export function syncStoreStateAsync(
