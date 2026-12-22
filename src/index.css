@@ -1,0 +1,160 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Inter", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Inter", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Inter", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+
+  --color-sap-blue: #0070f2;
+  --color-sap-blue-hover: #0057d2;
+  --color-sap-navy: #002a86;
+  --color-sap-midnight: #00144a;
+  --color-sap-shell: #0a192f;
+  --color-sap-canvas: #f5f6f7;
+  --color-sap-surface: #ffffff;
+  --color-sap-border: #dce3ec;
+  --color-sap-ink: #1d2d3e;
+  --color-sap-muted: #556b82;
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    font-feature-settings: "cv02" 1, "cv03" 1, "cv04" 1;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #f5f6f7;
+    color: #1d2d3e;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+  }
+
+  /* Crisp, executive SAP-grade tabular lining numerals across all KPIs, tables, and amounts */
+  .font-mono,
+  .tabular-nums,
+  .font-num,
+  td,
+  th {
+    font-variant-numeric: tabular-nums lining-nums;
+    font-feature-settings: "tnum" 1, "lnum" 1;
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+    letter-spacing: -0.012em;
+  }
+
+  button:not(:disabled),
+  select:not(:disabled),
+  a[href] {
+    cursor: pointer;
+  }
+
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  button:focus-visible {
+    outline: 2px solid #0070f2;
+    outline-offset: 1px;
+  }
+
+  /* Remove native up/down spinner arrows on all number input cells */
+  input[type="number"]::-webkit-outer-spin-button,
+  input[type="number"]::-webkit-inner-spin-button {
+    -webkit-appearance: none;
+    appearance: none;
+    margin: 0;
+  }
+
+  input[type="number"] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+  }
+
+  /* Refine default card & panel polish inside SAP Horizon workspace */
+  table {
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+}
+
+/* SAP Horizon Compact High-Density Mode for power users */
+.erp-density-compact table thead th {
+  padding-top: 0.45rem !important;
+  padding-bottom: 0.45rem !important;
+}
+
+.erp-density-compact table tbody td {
+  padding-top: 0.35rem !important;
+  padding-bottom: 0.35rem !important;
+  font-size: 0.78rem;
+}
+
+/* Elevated SAP Horizon Card Surface */
+.sap-surface {
+  background: #ffffff;
+  border: 1px solid #dce3ec;
+  box-shadow: 0 1px 2px rgba(0, 20, 74, 0.04), 0 4px 14px rgba(0, 20, 74, 0.025);
+}
+
+.sap-surface-hover {
+  transition: border-color 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.sap-surface-hover:hover {
+  border-color: #b7c9e2;
+  box-shadow: 0 4px 16px rgba(0, 112, 242, 0.08), 0 1px 3px rgba(0, 20, 74, 0.05);
+}
+
+/* Subtle SAP Horizon Scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(85, 107, 130, 0.24);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 112, 242, 0.42);
+}
+
+.erp-sidebar-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.erp-sidebar-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.erp-sidebar-scroll::-webkit-scrollbar-thumb {
+  background: rgba(147, 197, 253, 0.22);
+  border-radius: 9999px;
+}
+
+.erp-sidebar-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(147, 197, 253, 0.42);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

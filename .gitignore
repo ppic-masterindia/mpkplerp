@@ -1,0 +1,15 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+.aistudio/
+public/assets/aistudio/*
+!public/assets/aistudio/master_logo_red_text.png
+*.pem
+*.key
+*.dump
+*.sql.gz

@@ -1,0 +1,19 @@
+[Unit]
+Description=Mpee Manufacturing ERP
+After=network.target postgresql.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/erp/current
+EnvironmentFile=/opt/erp/deployment/erp.env
+ExecStart=/usr/bin/npm start
+Restart=on-failure
+RestartSec=5
+User=erp
+NoNewPrivileges=true
+PrivateTmp=true
+LimitNOFILE=4096
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target
