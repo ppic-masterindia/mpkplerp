@@ -66,6 +66,8 @@ sudo nginx -t
 sudo systemctl enable --now postgresql nginx mpee-erp
 ```
 
+`npm ci` downloads SheetJS `xlsx` from the official `cdn.sheetjs.com` tarball URL pinned in `package-lock.json`; deployment hosts must allow HTTPS access to that host.
+
 Replace `ERP_VERSION` with a unique release directory name. `db:migrate` only creates missing ERP tables and an index; it does not drop tables or delete existing ERP data. Activate only after the backup and migration checks pass.
 
 ## 4. HTTPS
