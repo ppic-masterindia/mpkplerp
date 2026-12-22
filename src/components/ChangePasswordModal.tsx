@@ -9,7 +9,7 @@ interface ChangePasswordModalProps {
     userId: string;
     currentPassword: string;
     newPassword: string;
-  }) => { ok: boolean; error?: string };
+  }) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
   onClose: () => void;
 }
 
@@ -25,6 +25,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
   const [showCurrent, setShowCurrent] = useState(false);
   const [showNew, setShowNew] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -39,7 +40,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
 
@@ -47,8 +48,8 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
       setError('Enter your current password.');
       return;
     }
-    if (newPassword.trim().length < 4) {
-      setError('New password must be at least 4 characters.');
+    if (newPassword.trim().length < 8) {
+      setError('New password must be at least 8 characters.');
       return;
     }
     if (newPassword.trim() === currentPassword) {
@@ -60,16 +61,21 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
       return;
     }
 
-    const res = onChangePassword({
-      userId: user.id,
-      currentPassword,
-      newPassword: newPassword.trim(),
-    });
-    if (!res.ok) {
-      setError(res.error || 'Unable to change password.');
-      return;
+    setIsSubmitting(true);
+    try {
+      const res = await onChangePassword({
+        userId: user.id,
+        currentPassword,
+        newPassword: newPassword.trim(),
+      });
+      if (!res.ok) {
+        setError(res.error || 'Unable to change password.');
+        return;
+      }
+      onClose();
+    } finally {
+      setIsSubmitting(false);
     }
-    onClose();
   };
 
   return (
@@ -162,7 +168,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
                   setNewPassword(e.target.value);
                   setError(null);
                 }}
-                placeholder="Minimum 4 characters"
+                placeholder="Minimum 8 characters"
                 className="w-full pl-3 pr-9 py-2 text-sm font-mono border border-slate-300 rounded-md focus:outline-none focus:border-[#0070F2]"
                 required
               />
@@ -204,10 +210,11 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
             </button>
             <button
               type="submit"
+              disabled={isSubmitting}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#0070F2] hover:bg-[#0057D2] rounded-md transition-colors whitespace-nowrap"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>Update Password</span>
+              <span>{isSubmitting ? 'Updating…' : 'Update Password'}</span>
             </button>
           </div>
         </form>

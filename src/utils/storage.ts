@@ -616,6 +616,22 @@ function readLightweightSession(): { activeRole: Role | null; activeUserId: stri
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 let writeQueue: Promise<{ ok: boolean; error?: string }> = Promise.resolve({ ok: true });
+let serverRevision: string | null = null;
+
+function parseServerRevision(value: unknown): string | null {
+  if (typeof value === 'string' && /^[1-9]\d*$/.test(value)) return value;
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) {
+    return String(value);
+  }
+  return null;
+}
+
+function updateServerRevision(value: unknown): boolean {
+  const revision = parseServerRevision(value);
+  if (!revision) return false;
+  serverRevision = revision;
+  return true;
+}
 
 function isIndexedDbAvailable(): boolean {
   return typeof window !== 'undefined' && typeof window.indexedDB !== 'undefined';
@@ -1346,6 +1362,9 @@ export async function loginToServer(
     if (!stateResponse.ok) {
       return { ok: false, error: stateBody.error || 'Unable to load central ERP data.' };
     }
+    if (!updateServerRevision(stateBody.revision)) {
+      return { ok: false, error: 'The ERP server returned an invalid state revision.' };
+    }
     return {
       ok: true,
       user: loginBody.user as UserAccount,
@@ -1361,14 +1380,15 @@ export async function loginToServer(
 
 export async function changePasswordOnServer(
   currentPassword: string,
-  newPassword: string
+  newPassword: string,
+  username?: string
 ): Promise<{ ok: boolean; error?: string }> {
   try {
     const response = await fetch('/api/auth/password', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
-      body: JSON.stringify({ currentPassword, newPassword }),
+      body: JSON.stringify({ currentPassword, newPassword, ...(username ? { username } : {}) }),
     });
     const body = await response.json().catch(() => ({}));
     return response.ok
@@ -1383,6 +1403,7 @@ export async function changePasswordOnServer(
 }
 
 export async function logoutFromServer(): Promise<void> {
+  serverRevision = null;
   try {
     await fetch('/api/auth/logout', {
       method: 'POST',
@@ -1425,6 +1446,9 @@ export async function createInitialAdmin(
     if (!response.ok) {
       return { ok: false, error: body.error || 'Unable to create the initial administrator.' };
     }
+    if (!updateServerRevision(body.revision)) {
+      return { ok: false, error: 'The ERP server returned an invalid state revision.' };
+    }
     return {
       ok: true,
       user: body.user as UserAccount,
@@ -1454,6 +1478,9 @@ export async function initStoreStateAsync(): Promise<PersistedStoreState> {
       const stateResponse = await fetch('/api/state', { credentials: 'include' });
       if (stateResponse.ok) {
         const body = await stateResponse.json();
+        if (!updateServerRevision(body.revision)) {
+          throw new Error('The ERP server returned an invalid state revision.');
+        }
         return body.state as PersistedStoreState;
       }
 
@@ -1471,22 +1498,36 @@ export function syncStoreStateAsync(
   next: PersistedStoreState
 ): Promise<{ ok: boolean; error?: string }> {
   writeQueue = writeQueue
-    .catch(() => ({ ok: true }))
     .then(async () => {
       try {
+        if (!serverRevision) {
+          return { ok: false, error: 'Sign in again before saving to the central ERP database.' };
+        }
         const response = await fetch('/api/state', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
-          body: JSON.stringify({ state: next }),
+          body: JSON.stringify({ state: next, expectedRevision: serverRevision }),
         });
         if (response.ok) {
+          const body = await response.json().catch(() => ({}));
+          if (!updateServerRevision(body.revision)) {
+            return { ok: false, error: 'The ERP server returned an invalid state revision.' };
+          }
           await replaceAllInDatabase(next).catch(() => undefined);
           return { ok: true };
         }
         const body = await response.json().catch(() => ({}));
         if (response.status === 401) {
           return { ok: false, error: 'Session expired. Sign in again to save changes.' };
+        }
+        if (response.status === 409) {
+          return {
+            ok: false,
+            error:
+              body.error ||
+              'Another user saved newer ERP data. Your changes were not saved; reload and reapply them.',
+          };
         }
         return {
           ok: false,
@@ -1507,20 +1548,34 @@ export async function replaceStoreStateAsync(
   next: PersistedStoreState
 ): Promise<{ ok: boolean; error?: string }> {
   writeQueue = writeQueue
-    .catch(() => ({ ok: true }))
     .then(async () => {
       try {
+        if (!serverRevision) {
+          return { ok: false, error: 'Sign in again before saving to the central ERP database.' };
+        }
         const response = await fetch('/api/state', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
-          body: JSON.stringify({ state: next }),
+          body: JSON.stringify({ state: next, expectedRevision: serverRevision }),
         });
         if (response.ok) {
+          const body = await response.json().catch(() => ({}));
+          if (!updateServerRevision(body.revision)) {
+            return { ok: false, error: 'The ERP server returned an invalid state revision.' };
+          }
           await replaceAllInDatabase(next).catch(() => undefined);
           return { ok: true };
         }
         const body = await response.json().catch(() => ({}));
+        if (response.status === 409) {
+          return {
+            ok: false,
+            error:
+              body.error ||
+              'Another user saved newer ERP data. Your changes were not saved; reload and reapply them.',
+          };
+        }
         return {
           ok: false,
           error: body.error || 'Unable to write data to the central ERP database.',

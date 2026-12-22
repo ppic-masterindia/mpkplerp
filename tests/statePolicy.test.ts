@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  authorizeStateUpdate,
+  isAllowedSetupIp,
+  revisionMatches,
+  validExpectedRevision,
+} from '../server/statePolicy.js';
+
+const admin = { userId: 'admin-1', name: 'Admin User', roles: ['admin'] };
+const store = { userId: 'store-1', name: 'Store User', roles: ['store'] };
+
+interface TestState extends Record<string, unknown> {
+  users: Array<{ id: string; username: string; password: string; isActive: boolean }>;
+  materials: Array<
+    Record<string, unknown> & {
+      id: string;
+      sku: string;
+      currentStock: number;
+      qualityInspectionQty: number;
+      unitPrice: number;
+    }
+  >;
+  transactions: Array<Record<string, unknown> & { id: string }>;
+  notifications: Array<Record<string, unknown> & { id: string }>;
+}
+
+function state(): TestState {
+  return {
+    users: [{ id: 'u1', username: 'operator', password: '', isActive: true }],
+    materials: [
+      {
+        id: 'm1',
+        sku: 'RM-1',
+        currentStock: 10,
+        qualityInspectionQty: 0,
+        unitPrice: 12,
+        lastUpdatedBy: 'Admin User',
+      },
+    ],
+    transactions: [],
+    notifications: [],
+    purchaseOrders: [],
+    salesOrders: [],
+    plannedOrders: [],
+    productionOrders: [],
+    fgConfirmations: [],
+    sfgConfirmations: [],
+    customerProfiles: [],
+    supplierProfiles: [],
+    bomItems: [],
+    sfgBomItems: [],
+    activeRole: null,
+    activeUserId: null,
+  };
+}
+
+test('only admins may add users or alter a submitted user password', () => {
+  const current = state();
+  const userAdded = structuredClone(current);
+  userAdded.users.push({ id: 'u2', username: 'new', password: '', isActive: true });
+  assert.equal(authorizeStateUpdate(current, userAdded, store).allowed, false);
+
+  const passwordChanged = structuredClone(current);
+  passwordChanged.users[0].password = 'injected-password';
+  assert.equal(authorizeStateUpdate(current, passwordChanged, store).allowed, false);
+
+  assert.equal(authorizeStateUpdate(current, userAdded, admin).allowed, true);
+});
+
+test('viewer cannot change business collections', () => {
+  const current = state();
+  current.salesOrders = [{ id: 'so1', status: 'OPEN' }];
+  const next = structuredClone(current);
+  next.salesOrders = [{ id: 'so1', status: 'CLOSED' }];
+  assert.equal(
+    authorizeStateUpdate(current, next, { userId: 'viewer-1', name: 'Viewer', roles: ['viewer'] })
+      .allowed,
+    false
+  );
+});
+
+test('store updates require allowed material fields and an attributable movement', () => {
+  const current = state();
+  const next = structuredClone(current);
+  next.materials[0].currentStock = 8;
+  next.transactions = [
+    {
+      id: 't1',
+      materialId: 'm1',
+      movementCode: '261',
+      operatorName: 'Store User',
+      operatorRole: 'store',
+    },
+  ];
+  assert.equal(authorizeStateUpdate(current, next, store).allowed, true);
+
+  const masterEdit = structuredClone(next);
+  masterEdit.materials[0].sku = 'CHANGED';
+  assert.equal(authorizeStateUpdate(current, masterEdit, store).allowed, false);
+
+  const unattributed = structuredClone(next);
+  unattributed.transactions[0].operatorName = 'Someone Else';
+  assert.equal(authorizeStateUpdate(current, unattributed, store).allowed, false);
+});
+
+test('a non-admin cannot append a movement without changing the related stock balance', () => {
+  const current = state();
+  const next = structuredClone(current);
+  next.transactions = [
+    {
+      id: 't1',
+      materialId: 'm1',
+      movementCode: '261',
+      operatorName: 'Store User',
+      operatorRole: 'store',
+    },
+  ];
+  assert.equal(authorizeStateUpdate(current, next, store).allowed, false);
+});
+
+test('ledger history is append-only for non-admin users', () => {
+  const current = state();
+  current.transactions = [{ id: 'old', movementCode: '101' }];
+  const next = structuredClone(current);
+  next.transactions[0].movementCode = '601';
+  assert.equal(authorizeStateUpdate(current, next, store).allowed, false);
+});
+
+test('users can update only their own notification read and dismissal state', () => {
+  const current = state();
+  current.notifications = [
+    { id: 'n1', userId: 'admin-1', userName: 'Admin User', readByUserIds: [], read: false },
+  ];
+  const ownRead = structuredClone(current);
+  ownRead.notifications[0].readByUserIds = ['store-1'];
+  assert.equal(authorizeStateUpdate(current, ownRead, store).allowed, true);
+
+  const forgedRead = structuredClone(current);
+  forgedRead.notifications[0].readByUserIds = ['admin-1'];
+  assert.equal(authorizeStateUpdate(current, forgedRead, store).allowed, false);
+});
+
+test('optimistic revision checks allow only one concurrent write at the same revision', async () => {
+  let stateRevision = '7';
+  let stock = 10;
+  const transactions: string[] = [];
+  let lock = Promise.resolve();
+
+  const postMovement = async (transactionId: string) => {
+    const previous = lock;
+    let unlock = () => {};
+    lock = new Promise<void>((resolve) => {
+      unlock = resolve;
+    });
+    await previous;
+    try {
+      if (!revisionMatches('7', stateRevision)) return 'conflict';
+      stock -= 1;
+      transactions.push(transactionId);
+      stateRevision = String(BigInt(stateRevision) + 1n);
+      return 'saved';
+    } finally {
+      unlock();
+    }
+  };
+
+  const results = await Promise.all([postMovement('first'), postMovement('second')]);
+  assert.deepEqual(results.sort(), ['conflict', 'saved']);
+  assert.equal(stateRevision, '8');
+  assert.equal(stock, 9);
+  assert.equal(transactions.length, 1);
+});
+
+test('revision validation and mapped IPv4 allowlist normalization are strict', () => {
+  assert.equal(validExpectedRevision('12'), true);
+  assert.equal(validExpectedRevision('0'), false);
+  assert.equal(validExpectedRevision('1.5'), false);
+  assert.equal(isAllowedSetupIp('::ffff:203.0.113.8', ['203.0.113.8']), true);
+  assert.equal(isAllowedSetupIp('203.0.113.9', ['203.0.113.8']), false);
+});

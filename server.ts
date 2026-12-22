@@ -6,11 +6,18 @@ import path from 'node:path';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import pg from 'pg';
 import bcrypt from 'bcryptjs';
+import {
+  authorizeStateUpdate,
+  isAllowedSetupIp,
+  normalizeIp,
+  persistedStateMatches,
+  revisionMatches,
+  validExpectedRevision,
+} from './server/statePolicy.js';
 
 const { Pool } = pg;
 const port = Number(process.env.PORT || 3000);
 const databaseUrl = process.env.DATABASE_URL;
-const sessionSecret = process.env.SESSION_SECRET;
 const initialAdminSetupAllowedIps = (process.env.INITIAL_ADMIN_SETUP_ALLOWED_IP || '')
   .split(',')
   .map((ip) => normalizeIp(ip.trim()))
@@ -20,11 +27,6 @@ if (!databaseUrl) {
   console.error('DATABASE_URL is required');
   process.exit(1);
 }
-if (!sessionSecret || sessionSecret.length < 32) {
-  console.error('SESSION_SECRET is required and must be at least 32 characters');
-  process.exit(1);
-}
-
 const pool = new Pool({
   connectionString: databaseUrl,
   max: Number(process.env.DB_POOL_MAX || 8),
@@ -35,6 +37,7 @@ const pool = new Pool({
 type Session = {
   userId: string;
   username: string;
+  name: string;
   role: string;
   roles: string[];
   createdAt: number;
@@ -133,7 +136,7 @@ function startServer(): void {
       response.status(503).json({ error: 'Administrator IP access has not been configured.' });
       return;
     }
-    if (!initialAdminSetupAllowedIps.includes(normalizeIp(request.ip || ''))) {
+      if (!isAllowedSetupIp(request.ip || '', initialAdminSetupAllowedIps)) {
       response.status(403).json({
         error: 'Initial setup is restricted to the administrator’s configured network.',
       });
@@ -235,13 +238,14 @@ function startServer(): void {
         activeRole: null,
         activeUserId: null,
       });
-      await client.query(
+      const stateSave = await client.query(
         `INSERT INTO erp_app_state (id, state_json, revision)
          VALUES (1, $1::jsonb, 1)
          ON CONFLICT (id) DO UPDATE SET
            state_json = EXCLUDED.state_json,
            revision = erp_app_state.revision + 1,
-           updated_at = NOW()`,
+           updated_at = NOW()
+         RETURNING revision`,
         [JSON.stringify(initializedState)]
       );
       await syncAuthUsers(client, initializedState.users as unknown[]);
@@ -258,6 +262,7 @@ function startServer(): void {
       sessions.set(sessionToken, {
         userId: adminId,
         username,
+        name,
         role: 'admin',
         roles: ['admin'],
         createdAt: Date.now(),
@@ -274,6 +279,7 @@ function startServer(): void {
         ok: true,
         user: { ...admin, roles: ['admin'] },
         state: initializedState,
+        revision: String(stateSave.rows[0].revision),
       });
     } catch (error) {
       await client.query('ROLLBACK');
@@ -341,6 +347,7 @@ function startServer(): void {
       sessions.set(token, {
         userId: row.id,
         username: row.username,
+        name: row.name,
         role: row.role,
         roles: roles.length > 0 ? roles : [row.role],
         createdAt: Date.now(),
@@ -386,25 +393,40 @@ function startServer(): void {
     response.json({ ok: true });
   });
 
-  app.post('/api/auth/password', requireSession, async (request, response, next) => {
+  app.post('/api/auth/password', async (request, response, next) => {
     try {
-      const session = getSession(request)!;
+      const session = getSession(request);
+      const username = String(request.body?.username || '').trim();
       const currentPassword = String(request.body?.currentPassword || '');
       const newPassword = String(request.body?.newPassword || '');
-      if (newPassword.length < 8) {
-        response.status(400).json({ error: 'New password must be at least 8 characters.' });
+      if (newPassword.length < 8 || newPassword.length > 128) {
+        response.status(400).json({ error: 'New password must be 8–128 characters.' });
         return;
       }
       if (currentPassword === newPassword) {
         response.status(400).json({ error: 'New password must be different.' });
         return;
       }
+      if (session && username && username.toLowerCase() !== session.username.toLowerCase()) {
+        response.status(403).json({ error: 'You can only change the password for your own account.' });
+        return;
+      }
+      if (!session && !username) {
+        response.status(400).json({ error: 'Username is required.' });
+        return;
+      }
       const auth = await pool.query(
-        'SELECT password_hash FROM erp_auth_users WHERE id = $1',
-        [session.userId]
+        `SELECT id, username, password_hash, is_active
+         FROM erp_auth_users
+         WHERE ${session ? 'id = $1' : 'lower(username) = lower($1)'}`,
+        [session ? session.userId : username]
       );
       if (auth.rowCount === 0) {
-        response.status(404).json({ error: 'Operator account not found.' });
+        response.status(401).json({ error: 'Current password is incorrect.' });
+        return;
+      }
+      if (!auth.rows[0].is_active) {
+        response.status(403).json({ error: 'This account is disabled.' });
         return;
       }
       const hash = auth.rows[0].password_hash;
@@ -417,9 +439,9 @@ function startServer(): void {
       }
       await pool.query(
         'UPDATE erp_auth_users SET password_hash = $1, updated_at = NOW() WHERE id = $2',
-        [await bcrypt.hash(newPassword, 12), session.userId]
+        [await bcrypt.hash(newPassword, 12), auth.rows[0].id]
       );
-      await addAudit(session.userId, session.username, 'PASSWORD_CHANGED', {});
+      await addAudit(auth.rows[0].id, auth.rows[0].username, 'PASSWORD_CHANGED', {});
       response.json({ ok: true });
     } catch (error) {
       next(error);
@@ -437,7 +459,7 @@ function startServer(): void {
       }
       response.json({
         state: result.rows[0].state_json,
-        revision: Number(result.rows[0].revision),
+        revision: String(result.rows[0].revision),
         updatedAt: result.rows[0].updated_at,
       });
     } catch (error) {
@@ -449,14 +471,19 @@ function startServer(): void {
     const client = await pool.connect();
     try {
       const state = request.body?.state;
-      if (!state || typeof state !== 'object') {
+      if (!state || typeof state !== 'object' || Array.isArray(state)) {
         response.status(400).json({ error: 'Valid state object is required' });
+        return;
+      }
+      const expectedRevision = request.body?.expectedRevision;
+      if (!validExpectedRevision(expectedRevision)) {
+        response.status(400).json({ error: 'A valid expectedRevision is required.' });
         return;
       }
       const stateForDb = sanitizeStatePasswords(state);
       await client.query('BEGIN');
       const current = await client.query(
-        'SELECT state_json->\'users\' AS users FROM erp_app_state WHERE id = 1 FOR UPDATE'
+        'SELECT state_json, revision FROM erp_app_state WHERE id = 1 FOR UPDATE'
       );
       if (current.rowCount === 0) {
         await client.query('ROLLBACK');
@@ -464,32 +491,57 @@ function startServer(): void {
         return;
       }
       const session = getSession(request)!;
-      if (
-        !session.roles.includes('admin') &&
-        userAuthorizationSnapshot(state.users) !== userAuthorizationSnapshot(current.rows[0].users)
-      ) {
+      const currentRevision = String(current.rows[0].revision);
+      if (!revisionMatches(expectedRevision, currentRevision)) {
         await client.query('ROLLBACK');
-        response.status(403).json({ error: 'Only an administrator can manage user accounts.' });
+        response.status(409).json({
+          error: 'Another user saved newer ERP data. Your changes were not saved; reload and reapply them.',
+          currentRevision,
+        });
+        return;
+      }
+      const authorization = authorizeStateUpdate(current.rows[0].state_json, state, {
+        userId: session.userId,
+        name: session.name,
+        roles: session.roles,
+      });
+      if (!authorization.allowed) {
+        await client.query('ROLLBACK');
+        response.status(403).json({ error: authorization.error || 'This update is not authorized.' });
+        return;
+      }
+      if (persistedStateMatches(current.rows[0].state_json, stateForDb)) {
+        const usersChanged = !persistedStateMatches(
+          current.rows[0].state_json.users,
+          state.users
+        );
+        if (usersChanged) await syncAuthUsers(client, state.users || []);
+        await client.query('COMMIT');
+        if (usersChanged) refreshAuthSessions(state.users || []);
+        response.json({ ok: true, revision: currentRevision });
         return;
       }
       const result = await client.query(
         `UPDATE erp_app_state
          SET state_json = $1::jsonb, revision = revision + 1, updated_at = NOW()
-         WHERE id = 1 RETURNING revision`,
-        [JSON.stringify(stateForDb)]
+         WHERE id = 1 AND revision = $2::bigint RETURNING revision`,
+        [JSON.stringify(stateForDb), expectedRevision]
       );
       if (result.rowCount === 0) {
         await client.query('ROLLBACK');
-        response.status(404).json({ error: 'ERP state not initialized' });
+        response.status(409).json({
+          error: 'Another user saved newer ERP data. Your changes were not saved; reload and reapply them.',
+        });
         return;
       }
       await syncAuthUsers(client, state.users || []);
       await client.query('COMMIT');
       refreshAuthSessions(state.users || []);
+      const savedRevision = String(result.rows[0].revision);
       await addAudit(session.userId, session.username, 'STATE_SAVED', {
-        revision: Number(result.rows[0].revision),
+        revision: savedRevision,
       });
-      response.json({ ok: true, revision: Number(result.rows[0].revision) });
+      response.json({ ok: true, revision: savedRevision });
     } catch (error) {
       await client.query('ROLLBACK');
       next(error);
@@ -511,10 +563,6 @@ function startServer(): void {
   app.listen(port, '0.0.0.0', () => {
     console.log(`ERP server listening on 0.0.0.0:${port}`);
   });
-}
-
-function normalizeIp(address: string): string {
-  return address.startsWith('::ffff:') ? address.slice('::ffff:'.length) : address;
 }
 
 function recordLoginFailure(request: Request, username: string): void {
@@ -556,35 +604,20 @@ function requireSession(request: Request, response: Response, next: NextFunction
   next();
 }
 
-function userAuthorizationSnapshot(users: unknown): string {
-  if (!Array.isArray(users)) return '[]';
-  return JSON.stringify(
-    users
-      .filter((user): user is Record<string, unknown> => Boolean(user) && typeof user === 'object')
-      .map((user) => ({
-        id: String(user.id || ''),
-        username: String(user.username || ''),
-        name: String(user.name || ''),
-        employeeCode: String(user.employeeCode || ''),
-        position: String(user.position || ''),
-        role: String(user.role || ''),
-        roles: Array.isArray(user.roles) ? user.roles.map(String).sort() : [],
-        department: String(user.department || ''),
-        isActive: Boolean(user.isActive),
-      }))
-      .sort((left, right) => left.id.localeCompare(right.id))
-  );
-}
-
 function sanitizeStatePasswords(state: Record<string, unknown>): Record<string, unknown> {
-  if (!Array.isArray(state.users)) return state;
   return {
     ...state,
-    users: state.users.map((rawUser) => {
-      if (!rawUser || typeof rawUser !== 'object') return rawUser;
-      const user = rawUser as Record<string, unknown>;
-      return { ...user, password: '' };
-    }),
+    ...(Array.isArray(state.users)
+      ? {
+          users: state.users.map((rawUser) => {
+            if (!rawUser || typeof rawUser !== 'object') return rawUser;
+            const user = rawUser as Record<string, unknown>;
+            return { ...user, password: '' };
+          }),
+        }
+      : {}),
+    activeRole: null,
+    activeUserId: null,
   };
 }
 

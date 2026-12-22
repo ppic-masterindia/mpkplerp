@@ -1033,6 +1033,7 @@ export default function App() {
     setIsNotificationsOpen(false);
     setIsAccountMenuOpen(false);
     setIsChangePasswordOpen(false);
+    skipNextSyncRef.current = true;
     setStore((prev) => ({ ...prev, activeRole: null, activeUserId: null }));
     setActiveTab('inventory');
   };
@@ -1058,25 +1059,7 @@ export default function App() {
     window.location.reload();
   };
 
-  const applyPasswordUpdate = (
-    targetUser: UserAccount,
-    currentPassword: string,
-    newPassword: string
-  ): { ok: boolean; error?: string } => {
-    if (!targetUser.isActive) {
-      return { ok: false, error: `Account "${targetUser.username}" is disabled.` };
-    }
-    if (targetUser.password !== currentPassword) {
-      return { ok: false, error: 'Current password is incorrect.' };
-    }
-    const cleanNew = newPassword.trim();
-    if (cleanNew.length < 4) {
-      return { ok: false, error: 'New password must be at least 4 characters.' };
-    }
-    if (cleanNew === currentPassword) {
-      return { ok: false, error: 'New password must be different from your current password.' };
-    }
-
+  const recordPasswordChanged = (targetUser: UserAccount) => {
     const now = new Date().toISOString();
     const notification: AdminNotification = {
       id: createUniqueId('NTF'),
@@ -1093,9 +1076,6 @@ export default function App() {
 
     setStore((prev) => ({
       ...prev,
-      users: prev.users.map((u) =>
-        u.id === targetUser.id ? { ...u, password: cleanNew } : u
-      ),
       notifications: [notification, ...prev.notifications],
     }));
 
@@ -1104,10 +1084,9 @@ export default function App() {
       'Password Updated',
       `${targetUser.name} (${targetUser.username}) · Plant Admin notified`
     );
-    return { ok: true };
   };
 
-  const handleChangePassword = ({
+  const handleChangePassword = async ({
     userId,
     currentPassword,
     newPassword,
@@ -1115,12 +1094,18 @@ export default function App() {
     userId: string;
     currentPassword: string;
     newPassword: string;
-  }): { ok: boolean; error?: string } => {
+  }): Promise<{ ok: boolean; error?: string }> => {
+    if (!activeUser || activeUser.id !== userId) {
+      return { ok: false, error: 'You can only change the password for your signed-in account.' };
+    }
     const targetUser = store.users.find((u) => u.id === userId);
     if (!targetUser) {
       return { ok: false, error: 'Operator account not found.' };
     }
-    return applyPasswordUpdate(targetUser, currentPassword, newPassword);
+    const result = await changePasswordOnServer(currentPassword, newPassword);
+    if (!result.ok) return result;
+    recordPasswordChanged(targetUser);
+    return { ok: true };
   };
 
   const handleChangePasswordByUsername = async ({
@@ -1132,19 +1117,13 @@ export default function App() {
     currentPassword: string;
     newPassword: string;
   }): Promise<{ ok: boolean; error?: string }> => {
-    const loginResult = await loginToServer(username, currentPassword);
-    if (!loginResult.ok) {
-      return { ok: false, error: loginResult.error || 'Current password is incorrect.' };
-    }
-    const passwordResult = await changePasswordOnServer(currentPassword, newPassword);
-    if (!passwordResult.ok) return passwordResult;
     const targetUser = store.users.find(
       (u) => u.username.toLowerCase() === username.trim().toLowerCase()
     );
-    if (!targetUser) {
-      return { ok: false, error: `No operator found with username "${username}".` };
-    }
-    return applyPasswordUpdate(targetUser, currentPassword, newPassword);
+    const passwordResult = await changePasswordOnServer(currentPassword, newPassword, username);
+    if (!passwordResult.ok) return passwordResult;
+    if (targetUser && activeUser?.id === targetUser.id) recordPasswordChanged(targetUser);
+    return { ok: true };
   };
 
   const handleMarkNotificationRead = (notificationId: string) => {

@@ -73,8 +73,8 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
     if (isPasswordMode) {
       if (!onChangePasswordByUsername) return;
-      if (newPassword.trim().length < 4) {
-        setError('New password must be at least 4 characters.');
+      if (newPassword.trim().length < 8) {
+        setError('New password must be at least 8 characters.');
         return;
       }
       if (newPassword.trim() === password) {
@@ -308,7 +308,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                       setNewPassword(e.target.value);
                       setError(null);
                     }}
-                    placeholder="Minimum 4 characters"
+                    placeholder="Minimum 8 characters"
                     autoComplete="new-password"
                     className="w-full pl-3 pr-9 py-2 text-sm font-mono border border-[#CBD5E1] rounded-lg focus:outline-none focus:border-[#0070F2]"
                     required
