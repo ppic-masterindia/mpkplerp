@@ -279,20 +279,18 @@ export interface SfgCodeValidationResult {
 }
 
 /**
- * Enforces strict SFG code uniqueness across the entire SFG BOM master:
+ * Validates SFG BOM code usage:
  * - A Polished SFG code cannot be identical to any Pressed SFG code.
- * - Each Polished SFG code belongs exclusively to a single FG (it may repeat across multiple
- *   Stage-2 input rows under that same FG, e.g. SF009 <- SF403 + SC611 + CC207).
- * - Each Pressed SFG code belongs exclusively to a single (FG, Polished SFG).
- * - In 'add_new' mode (Upload New SFG BOM), any SFG code that already exists in the master
- *   is strictly blocked.
+ * - The same Polished or Pressed SFG code may be reused across multiple FG BOMs.
+ * - A code must not switch roles (Polished vs Pressed).
+ * - Exact mapping lines within the incoming batch must not be duplicated.
+ * - RM codes must not be reused as SFG codes.
  */
 export function validateUniqueSfgCodes(
   incomingRows: SfgBomRowLike[],
   existingItems: SfgBomItem[],
   options?: { editingId?: string; mode?: 'add_new' | 'upsert' }
 ): SfgCodeValidationResult {
-  const mode = options?.mode ?? 'upsert';
   const editingId = options?.editingId;
   const errors: string[] = [];
   const conflictSet = new Set<string>();
@@ -301,26 +299,20 @@ export function validateUniqueSfgCodes(
     ? existingItems.filter((item) => item.id !== editingId)
     : existingItems;
 
-  const existingPolishedOwner = new Map<string, string>(); // polishedCode -> fgCode
-  const existingPressedOwner = new Map<string, string>(); // pressedCode -> `${fgCode}|${polishedCode}`
-  const existingAllSfgCodes = new Set<string>();
+  const existingPolishedCodes = new Set<string>();
+  const existingPressedCodes = new Set<string>();
 
   for (const item of existingFiltered) {
-    const fg = item.fgCode.trim().toUpperCase();
     const pol = item.polishedSfgCode.trim().toUpperCase();
     const prs = item.pressedSfgCode.trim().toUpperCase();
     if (pol) {
-      existingPolishedOwner.set(pol, fg);
-      existingAllSfgCodes.add(pol);
+      existingPolishedCodes.add(pol);
     }
     if (isPressedSfgRow(item) && prs) {
-      existingPressedOwner.set(prs, `${fg}|${pol}`);
-      existingAllSfgCodes.add(prs);
+      existingPressedCodes.add(prs);
     }
   }
 
-  const batchPolishedOwner = new Map<string, string>();
-  const batchPressedOwner = new Map<string, string>();
   const batchPolishedCodes = new Set<string>();
   const batchPressedCodes = new Set<string>();
   const seenExactRows = new Set<string>();
@@ -365,60 +357,21 @@ export function validateUniqueSfgCodes(
     seenExactRows.add(exactKey);
 
     // Cross-role collision: Polished code used as Pressed code or vice versa
-    if (existingPressedOwner.has(pol) || batchPressedCodes.has(pol)) {
+    if (existingPressedCodes.has(pol) || batchPressedCodes.has(pol)) {
       conflictSet.add(pol);
       errors.push(
         `Row ${rowNum}: SFG code "${pol}" is already used as a Pressed SFG code. All SFG codes must be different.`
       );
     }
-    if (hasRm && (existingPolishedOwner.has(prs) || batchPolishedCodes.has(prs))) {
+    if (hasRm && (existingPolishedCodes.has(prs) || batchPolishedCodes.has(prs))) {
       conflictSet.add(prs);
       errors.push(
         `Row ${rowNum}: SFG code "${prs}" is already used as a Polished SFG code. All SFG codes must be different.`
       );
     }
-
-    // Add-New mode blocks ANY already-registered SFG code in the master
-    if (mode === 'add_new') {
-      if (existingAllSfgCodes.has(pol)) {
-        conflictSet.add(pol);
-        errors.push(
-          `Row ${rowNum}: Polished SFG code "${pol}" already exists in SFG BOM Master (FG ${existingPolishedOwner.get(pol) || 'existing'}). Same SFG code is not allowed.`
-        );
-      }
-      if (hasRm && existingAllSfgCodes.has(prs)) {
-        conflictSet.add(prs);
-        errors.push(
-          `Row ${rowNum}: Pressed SFG code "${prs}" already exists in SFG BOM Master. Same SFG code is not allowed.`
-        );
-      }
-    }
-
-    // Polished code must belong to a single FG
-    const prevPolFg = batchPolishedOwner.get(pol) || existingPolishedOwner.get(pol);
-    if (prevPolFg && prevPolFg !== fg) {
-      conflictSet.add(pol);
-      errors.push(
-        `Row ${rowNum}: Polished SFG code "${pol}" is already assigned to FG "${prevPolFg}" and cannot be reused under FG "${fg}".`
-      );
-    } else {
-      batchPolishedOwner.set(pol, fg);
-    }
     batchPolishedCodes.add(pol);
 
-    // Pressed SFG code must belong to a single (FG, Polished SFG)
     if (hasRm) {
-      const ownerKey = `${fg}|${pol}`;
-      const prevPrsOwner = batchPressedOwner.get(prs) || existingPressedOwner.get(prs);
-      if (prevPrsOwner && prevPrsOwner !== ownerKey) {
-        conflictSet.add(prs);
-        const [ownerFg, ownerPol] = prevPrsOwner.split('|');
-        errors.push(
-          `Row ${rowNum}: Pressed SFG code "${prs}" is already used under ${ownerFg} → ${ownerPol} and cannot be reused under ${fg} → ${pol}.`
-        );
-      } else {
-        batchPressedOwner.set(prs, ownerKey);
-      }
       batchPressedCodes.add(prs);
     }
   }
@@ -428,6 +381,62 @@ export function validateUniqueSfgCodes(
     errors: Array.from(new Set(errors)),
     conflictingCodes: Array.from(conflictSet),
   };
+}
+
+/**
+ * Applies one canonical description to every row that uses the same Polished or Pressed SFG code.
+ * Existing BOM descriptions take precedence, then the first incoming description for new codes.
+ */
+export function resolveSharedSfgDescriptions<T extends SfgBomRowLike>(
+  incomingRows: T[],
+  existingItems: SfgBomItem[]
+): T[] {
+  const polishedDescriptions = new Map<string, string>();
+  const pressedDescriptions = new Map<string, string>();
+
+  for (const item of existingItems) {
+    const polishedCode = item.polishedSfgCode.trim().toUpperCase();
+    const polishedDescription = item.polishedSfgDescription.trim();
+    if (polishedCode && polishedDescription && !polishedDescriptions.has(polishedCode)) {
+      polishedDescriptions.set(polishedCode, polishedDescription);
+    }
+
+    const pressedCode = item.pressedSfgCode.trim().toUpperCase();
+    const pressedDescription = item.pressedSfgDescription.trim();
+    if (pressedCode && pressedDescription && !pressedDescriptions.has(pressedCode)) {
+      pressedDescriptions.set(pressedCode, pressedDescription);
+    }
+  }
+
+  for (const row of incomingRows) {
+    const polishedCode = row.polishedSfgCode.trim().toUpperCase();
+    if (polishedCode && row.polishedSfgDescription.trim()) {
+      if (!polishedDescriptions.has(polishedCode)) {
+        polishedDescriptions.set(polishedCode, row.polishedSfgDescription.trim());
+      }
+    }
+
+    const pressedCode = row.pressedSfgCode.trim().toUpperCase();
+    if (pressedCode && row.pressedSfgDescription.trim()) {
+      if (!pressedDescriptions.has(pressedCode)) {
+        pressedDescriptions.set(pressedCode, row.pressedSfgDescription.trim());
+      }
+    }
+  }
+
+  return incomingRows.map((row) => {
+    const polishedCode = row.polishedSfgCode.trim().toUpperCase();
+    const pressedCode = row.pressedSfgCode.trim().toUpperCase();
+    return {
+      ...row,
+      polishedSfgDescription:
+        (polishedCode && polishedDescriptions.get(polishedCode)) ||
+        row.polishedSfgDescription.trim(),
+      pressedSfgDescription:
+        (pressedCode && pressedDescriptions.get(pressedCode)) ||
+        row.pressedSfgDescription.trim(),
+    };
+  });
 }
 
 export type SfgBomDiscrepancyKind =

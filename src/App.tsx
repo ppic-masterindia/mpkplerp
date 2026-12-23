@@ -47,6 +47,7 @@ import type { SaveSfgBomRowPayload } from './components/SfgBillOfMaterialPanel';
 import type { PostSfgConfirmationPayload } from './components/SfgProductionEntryView';
 import {
   getSfgBomRowsForFg,
+  resolveSharedSfgDescriptions,
   syncMasterBomChangeToSfgBom,
   syncSfgBomChangesToMasterBom,
   validateUniqueSfgCodes,
@@ -7095,9 +7096,14 @@ export default function App() {
     if (!uniqueness.ok) {
       return {
         ok: false,
-        error: uniqueness.errors[0] || 'Same SFG code is not allowed. All SFG codes must be different.',
+        error: uniqueness.errors[0] || 'Conflicting SFG code usage is not allowed.',
       };
     }
+
+    const [resolvedPayload] = resolveSharedSfgDescriptions(
+      [payload],
+      (store.sfgBomItems || []).filter((row) => row.id !== payload.id)
+    );
 
     const now = new Date().toISOString();
     const nextMaterials = [...store.materials];
@@ -7105,7 +7111,7 @@ export default function App() {
 
     const fgSync = upsertCatalogMaterialFromBom(nextMaterials, {
       code: cleanFg,
-      description: payload.fgDescription,
+      description: resolvedPayload.fgDescription,
       category: 'FG',
       uom: 'Pcs',
       userName: activeUser.name,
@@ -7115,7 +7121,7 @@ export default function App() {
 
     const polSync = upsertCatalogMaterialFromBom(nextMaterials, {
       code: cleanPolished,
-      description: payload.polishedSfgDescription,
+      description: resolvedPayload.polishedSfgDescription,
       category: 'SFG',
       uom: payload.polishedUnit,
       userName: activeUser.name,
@@ -7125,7 +7131,7 @@ export default function App() {
 
     const pressedSync = upsertCatalogMaterialFromBom(nextMaterials, {
       code: cleanPressed,
-      description: payload.pressedSfgDescription,
+      description: resolvedPayload.pressedSfgDescription,
       category: hasRmStage ? 'SFG' : 'RM',
       uom: payload.pressedUnit,
       userName: activeUser.name,
@@ -7137,7 +7143,7 @@ export default function App() {
     if (hasRmStage) {
       rmSync = upsertCatalogMaterialFromBom(nextMaterials, {
         code: cleanRm,
-        description: payload.rmDescription || cleanRm,
+        description: resolvedPayload.rmCode ? resolvedPayload.rmDescription || cleanRm : cleanRm,
         category: 'RM',
         uom: payload.rmUnit || 'Kg',
         userName: activeUser.name,
@@ -7150,15 +7156,15 @@ export default function App() {
       id: payload.id || createUniqueId('SFGB'),
       fgMaterialId: fgSync.material.id,
       fgCode: fgSync.material.sku,
-      fgDescription: payload.fgDescription.trim() || fgSync.material.name,
+      fgDescription: resolvedPayload.fgDescription.trim() || fgSync.material.name,
       polishedSfgMaterialId: polSync.material.id,
       polishedSfgCode: polSync.material.sku,
-      polishedSfgDescription: payload.polishedSfgDescription.trim() || polSync.material.name,
+      polishedSfgDescription: resolvedPayload.polishedSfgDescription.trim() || polSync.material.name,
       polishedQtyPerPiece: Number(payload.polishedQtyPerPiece.toFixed(4)),
       polishedUnit: payload.polishedUnit,
       pressedSfgMaterialId: pressedSync.material.id,
       pressedSfgCode: pressedSync.material.sku,
-      pressedSfgDescription: payload.pressedSfgDescription.trim() || pressedSync.material.name,
+      pressedSfgDescription: resolvedPayload.pressedSfgDescription.trim() || pressedSync.material.name,
       pressedQtyPerPiece: Number(payload.pressedQtyPerPiece.toFixed(4)),
       pressedUnit: payload.pressedUnit,
       ...(hasRmStage && rmSync
@@ -7174,9 +7180,20 @@ export default function App() {
       updatedAt: now,
     };
 
-    const nextSfgBomItems = payload.id
+    const baseNextSfgBomItems = payload.id
       ? (store.sfgBomItems || []).map((r) => (r.id === payload.id ? nextRow : r))
       : [...(store.sfgBomItems || []), nextRow];
+    const nextSfgBomItems = baseNextSfgBomItems.map((row) => ({
+      ...row,
+      ...(row.polishedSfgCode.trim().toUpperCase() === cleanPolished
+        ? { polishedSfgDescription: nextRow.polishedSfgDescription }
+        : {}),
+      ...(row.pressedSfgCode.trim().toUpperCase() === cleanPressed
+        ? { pressedSfgDescription: nextRow.pressedSfgDescription }
+        : {}),
+      updatedBy: activeUser.name,
+      updatedAt: now,
+    }));
 
     // Interconnect SFG BOM -> Master BOM (CS03)
     const masterSync = syncSfgBomChangesToMasterBom({
@@ -7253,9 +7270,10 @@ export default function App() {
         ok: false,
         error:
           uniqueness.errors[0] ||
-          'Duplicate or conflicting SFG codes found. Same SFG code is not allowed.',
+          'Duplicate mapping or conflicting SFG code usage found.',
       };
     }
+    const resolvedRows = resolveSharedSfgDescriptions(rows, store.sfgBomItems || []);
 
     const now = new Date().toISOString();
     const initialMatCount = store.materials.length;
@@ -7272,7 +7290,7 @@ export default function App() {
     let updated = 0;
     const affectedFgSet = new Set<string>();
 
-    for (const payload of rows) {
+    for (const payload of resolvedRows) {
       const cleanFg = payload.fgCode.trim().toUpperCase();
       const cleanPolished = payload.polishedSfgCode.trim().toUpperCase();
       const cleanPressed = payload.pressedSfgCode.trim().toUpperCase();
@@ -7359,7 +7377,30 @@ export default function App() {
     }
 
     const materialsCreated = Math.max(0, nextMaterials.length - initialMatCount);
-    const nextSfgBomItems = Array.from(existingMap.values());
+    const nextSfgBomItemsBase = Array.from(existingMap.values());
+    const canonicalPolishedDescriptions = new Map<string, string>();
+    const canonicalPressedDescriptions = new Map<string, string>();
+    for (const item of nextSfgBomItemsBase) {
+      const polishedCode = item.polishedSfgCode.trim().toUpperCase();
+      const pressedCode = item.pressedSfgCode.trim().toUpperCase();
+      if (polishedCode && !canonicalPolishedDescriptions.has(polishedCode)) {
+        canonicalPolishedDescriptions.set(polishedCode, item.polishedSfgDescription.trim());
+      }
+      if (pressedCode && !canonicalPressedDescriptions.has(pressedCode)) {
+        canonicalPressedDescriptions.set(pressedCode, item.pressedSfgDescription.trim());
+      }
+    }
+    const nextSfgBomItems = nextSfgBomItemsBase.map((item) => {
+      const polishedCode = item.polishedSfgCode.trim().toUpperCase();
+      const pressedCode = item.pressedSfgCode.trim().toUpperCase();
+      return {
+        ...item,
+        polishedSfgDescription:
+          canonicalPolishedDescriptions.get(polishedCode) || item.polishedSfgDescription,
+        pressedSfgDescription:
+          canonicalPressedDescriptions.get(pressedCode) || item.pressedSfgDescription,
+      };
+    });
 
     // Interconnect SFG BOM -> Master BOM (CS03)
     const shouldSyncMaster = options?.syncToMasterBom !== false;

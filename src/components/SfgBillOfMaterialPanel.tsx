@@ -540,7 +540,7 @@ export const SfgBillOfMaterialPanel: React.FC<SfgBillOfMaterialPanelProps> = ({
       mode: 'upsert',
     });
     if (!uniqueness.ok) {
-      setFormError(uniqueness.errors[0] || 'Duplicate SFG code is not allowed.');
+      setFormError(uniqueness.errors[0] || 'Conflicting SFG code usage is not allowed.');
       return;
     }
 
@@ -961,7 +961,7 @@ export const SfgBillOfMaterialPanel: React.FC<SfgBillOfMaterialPanelProps> = ({
                 type="button"
                 onClick={() => addNewFileInputRef.current?.click()}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md whitespace-nowrap"
-                title="Upload new SFG BOM Excel (strictly blocks existing/duplicate SFG codes and compares RMs with old FG BOM)"
+                title="Upload a new or shared SFG BOM Excel for multiple FG BOMs and compare RMs with the old FG BOM"
               >
                 <FilePlus2 className="w-3.5 h-3.5" />
                 <span>Add New SFG BOM (Upload Excel)</span>
@@ -977,7 +977,7 @@ export const SfgBillOfMaterialPanel: React.FC<SfgBillOfMaterialPanelProps> = ({
                 type="button"
                 onClick={() => upsertFileInputRef.current?.click()}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-violet-700 hover:bg-violet-800 rounded-md whitespace-nowrap"
-                title="Update existing or append SFG BOM rows from Excel (enforces unique SFG codes & compares with Master BOM)"
+                title="Update existing or append SFG BOM rows from Excel (allows shared SFG codes across FG BOMs)"
               >
                 <Upload className="w-3.5 h-3.5" />
                 <span>Update SFG BOM Excel</span>
@@ -1584,8 +1584,8 @@ export const SfgBillOfMaterialPanel: React.FC<SfgBillOfMaterialPanelProps> = ({
                 <div className="bg-emerald-50 border border-emerald-200 rounded-md px-3.5 py-2.5 flex items-center gap-2 text-xs text-emerald-900">
                   <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
                   <span>
-                    <strong>Unique SFG Code Check Passed:</strong> All Pressed &amp; Polished SFG
-                    codes are unique and valid.
+                    <strong>SFG Code Check Passed:</strong> Shared Pressed &amp; Polished SFG codes
+                    are valid across FG BOMs.
                   </span>
                 </div>
               )}
@@ -1766,7 +1766,7 @@ export const SfgBillOfMaterialPanel: React.FC<SfgBillOfMaterialPanelProps> = ({
                   <span>
                     {uploadPreview.validation.ok
                       ? `Confirm & Import ${uploadPreview.parsedRows.length} Row(s)`
-                      : 'Blocked (Duplicate SFG Codes)'}
+                      : 'Blocked (Conflicting SFG Codes)'}
                   </span>
                 </button>
               </div>
