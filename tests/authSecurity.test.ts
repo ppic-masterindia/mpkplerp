@@ -185,6 +185,46 @@ test('authenticated session identity is restored when loading server state', asy
   }
 });
 
+test('in-app refresh retains its active user when older servers omit session metadata', async () => {
+  const originalFetch = globalThis.fetch;
+  const user = {
+    id: 'operator-a',
+    username: 'operator.a',
+    name: 'Operator A',
+    role: 'quality',
+    roles: ['quality'],
+    isActive: true,
+  };
+  const state = {
+    ...testState(),
+    users: [user],
+    activeRole: null,
+    activeUserId: null,
+  };
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    const body =
+      url === '/api/bootstrap'
+        ? { initialized: true, setupRequired: false }
+        : url === '/api/state'
+          ? { state, revision: '1' }
+          : null;
+    if (!body) throw new Error(`Unexpected request: ${url}`);
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  try {
+    const loaded = await initStoreStateAsync(user.id);
+    assert.equal(loaded.activeUserId, user.id);
+    assert.equal(loaded.activeRole, user.role);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('state reads respect order visibility while retaining shared ERP workflows', () => {
   const state = testState();
   state.materials = [{ id: 'material-1' }];

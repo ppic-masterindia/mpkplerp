@@ -1061,7 +1061,7 @@ export default function App() {
         return;
       }
 
-      const refreshedStore = await initStoreStateAsync();
+      const refreshedStore = await initStoreStateAsync(store.activeUserId || undefined);
       if (!refreshedStore.activeUserId) {
         pushToast(
           'error',

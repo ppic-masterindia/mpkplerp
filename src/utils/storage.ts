@@ -1375,7 +1375,9 @@ export async function createInitialAdmin(
   }
 }
 
-export async function initStoreStateAsync(): Promise<PersistedStoreState> {
+export async function initStoreStateAsync(
+  knownActiveUserId?: string
+): Promise<PersistedStoreState> {
   try {
     const bootstrapResponse = await fetch('/api/bootstrap', { credentials: 'include' });
     if (!bootstrapResponse.ok) {
@@ -1405,7 +1407,9 @@ export async function initStoreStateAsync(): Promise<PersistedStoreState> {
     }
     const state = body.state as PersistedStoreState;
     const sessionUserId =
-      typeof body.session?.userId === 'string' ? body.session.userId : null;
+      typeof body.session?.userId === 'string'
+        ? body.session.userId
+        : knownActiveUserId || null;
     const sessionUser = sessionUserId
       ? state.users.find((user) => user.id === sessionUserId && user.isActive)
       : null;
