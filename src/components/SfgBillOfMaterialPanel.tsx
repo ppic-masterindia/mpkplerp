@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { BomItem, RawMaterial, Role, SfgBomItem, UnitType } from '../types/inventory';
-import { hasRoleOrAdmin, resolveRoles } from '../utils/accessControl';
+import { resolveRoles } from '../utils/accessControl';
 import { isFinishedGood, isSemiFinishedGood } from '../utils/locations';
 import {
   compareSfgBomWithMasterBom,
@@ -223,7 +223,7 @@ export const SfgBillOfMaterialPanel: React.FC<SfgBillOfMaterialPanelProps> = ({
   onBulkImportSfgBom,
 }) => {
   const userRoles = resolveRoles(role, roles);
-  const canEdit = hasRoleOrAdmin(userRoles, 'planning', 'director');
+  const canEdit = userRoles.includes('admin');
 
   const materialBySkuUpper = useMemo(() => {
     const map = new Map<string, RawMaterial>();

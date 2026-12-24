@@ -11,14 +11,14 @@ type ErpRole =
 type StateRecord = Record<string, unknown>;
 
 const sectionRoles: Record<string, ErpRole[]> = {
-  bomItems: ['planning', 'director'],
+  bomItems: [],
   customerProfiles: ['planning', 'director'],
   fgConfirmations: ['production'],
   plannedOrders: ['planning', 'director', 'production'],
   productionOrders: ['planning', 'director', 'production'],
   purchaseOrders: ['planning', 'director', 'store'],
   salesOrders: ['planning', 'director', 'production', 'warehouse'],
-  sfgBomItems: ['planning', 'director'],
+  sfgBomItems: [],
   sfgConfirmations: ['production'],
   supplierProfiles: ['planning', 'director'],
 };
@@ -416,7 +416,7 @@ function authorizeMaterialChanges(
     if (currentById.has(id)) continue;
     if (
       !bomChanged ||
-      !['planning', 'director'].some((role) => roles.has(role)) ||
+      !roles.has('admin') ||
       [...stockFields].some((field) => Number(material[field] || 0) !== 0)
     ) {
       return { allowed: false, error: 'Only an administrator can add master materials.' };

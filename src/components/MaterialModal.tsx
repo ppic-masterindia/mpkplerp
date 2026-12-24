@@ -24,6 +24,13 @@ interface MaterialModalProps {
       binLocation: string;
       qualityInspectionQty: number;
       blocLocQty: number;
+      mpkpUnrestrictedQty: number;
+      mpkpQualInsQty: number;
+      mpkpBlocLocQty: number;
+      mpkwUnrestrictedQty: number;
+      mpkwBlocLocQty: number;
+      mpkwReturnQty: number;
+      mpkwReworkQty: number;
       unitPrice: number;
       minReorderLevel?: number;
       hsnCode?: string;
@@ -37,6 +44,17 @@ interface MaterialModalProps {
 }
 
 const UNITS: UnitType[] = ['Kg', 'Pcs', 'Nos', 'Sets'];
+
+const LOCATION_BALANCE_FIELDS = [
+  { field: 'mpkpUnrestrictedQty', label: 'MPKP / UNRESTRICTED' },
+  { field: 'mpkpQualInsQty', label: 'MPKP / QUAL_INS (FG Only)' },
+  { field: 'mpkpBlocLocQty', label: 'MPKP / BLOC_LOC' },
+  { field: 'mpkwUnrestrictedQty', label: 'MPKW / UNRESTRICTED' },
+  { field: 'mpkwBlocLocQty', label: 'MPKW / BLOC_LOC' },
+  { field: 'mpkwReturnQty', label: 'MPKW / RETURN' },
+  { field: 'mpkwReworkQty', label: 'MPKW / REWORK' },
+] as const;
+type LocationBalanceField = (typeof LOCATION_BALANCE_FIELDS)[number]['field'];
 
 export const MaterialModal: React.FC<MaterialModalProps> = ({
   isOpen,
@@ -56,6 +74,15 @@ export const MaterialModal: React.FC<MaterialModalProps> = ({
   const [binLocation, setBinLocation] = useState('');
   const [qualityInspectionQty, setQualityInspectionQty] = useState('0');
   const [blocLocQty, setBlocLocQty] = useState('0');
+  const [locationBalances, setLocationBalances] = useState<Record<LocationBalanceField, string>>({
+    mpkpUnrestrictedQty: '0',
+    mpkpQualInsQty: '0',
+    mpkpBlocLocQty: '0',
+    mpkwUnrestrictedQty: '0',
+    mpkwBlocLocQty: '0',
+    mpkwReturnQty: '0',
+    mpkwReworkQty: '0',
+  });
   const [unitPrice, setUnitPrice] = useState('0');
   const [minReorderLevel, setMinReorderLevel] = useState('');
   const [hsnCode, setHsnCode] = useState('');
@@ -135,6 +162,15 @@ export const MaterialModal: React.FC<MaterialModalProps> = ({
       setBinLocation(editingMaterial.binLocation);
       setQualityInspectionQty(String(editingMaterial.qualityInspectionQty || 0));
       setBlocLocQty(String(editingMaterial.blocLocQty || 0));
+      setLocationBalances({
+        mpkpUnrestrictedQty: String(editingMaterial.mpkpUnrestrictedQty || 0),
+        mpkpQualInsQty: String(editingMaterial.mpkpQualInsQty || 0),
+        mpkpBlocLocQty: String(editingMaterial.mpkpBlocLocQty || 0),
+        mpkwUnrestrictedQty: String(editingMaterial.mpkwUnrestrictedQty || 0),
+        mpkwBlocLocQty: String(editingMaterial.mpkwBlocLocQty || 0),
+        mpkwReturnQty: String(editingMaterial.mpkwReturnQty || 0),
+        mpkwReworkQty: String(editingMaterial.mpkwReworkQty || 0),
+      });
       setUnitPrice(String(editingMaterial.unitPrice));
       setMinReorderLevel(
         typeof editingMaterial.minReorderLevel === 'number' && editingMaterial.minReorderLevel > 0
@@ -161,6 +197,15 @@ export const MaterialModal: React.FC<MaterialModalProps> = ({
       setBinLocation('Store Main');
       setQualityInspectionQty('0');
       setBlocLocQty('0');
+      setLocationBalances({
+        mpkpUnrestrictedQty: '0',
+        mpkpQualInsQty: '0',
+        mpkpBlocLocQty: '0',
+        mpkwUnrestrictedQty: '0',
+        mpkwBlocLocQty: '0',
+        mpkwReturnQty: '0',
+        mpkwReworkQty: '0',
+      });
       setUnitPrice('0');
       setMinReorderLevel('');
       setHsnCode('');
@@ -174,10 +219,37 @@ export const MaterialModal: React.FC<MaterialModalProps> = ({
   if (!isOpen) return null;
 
   const parsedStock = Number(currentStock);
-  const stockChanged =
-    editingMaterial !== null &&
-    !Number.isNaN(parsedStock) &&
-    parsedStock !== editingMaterial.currentStock;
+  const stockBalanceChanges = editingMaterial
+    ? [
+        {
+          label: 'MPKS / UNRESTRICTED',
+          previous: editingMaterial.currentStock,
+          next: parsedStock,
+        },
+        {
+          label: 'MPKS / QUAL_INS',
+          previous: editingMaterial.qualityInspectionQty || 0,
+          next: Number(qualityInspectionQty),
+        },
+        {
+          label: 'MPKS / BLOC_LOC',
+          previous: editingMaterial.blocLocQty || 0,
+          next: Number(blocLocQty),
+        },
+        ...LOCATION_BALANCE_FIELDS.map(({ field, label }) => ({
+          label,
+          previous: editingMaterial[field] || 0,
+          next: Number(locationBalances[field]),
+        })),
+      ]
+    : [];
+  const changedBalanceLines = stockBalanceChanges.filter(
+    ({ previous, next }) => Number.isFinite(next) && next >= 0 && next !== previous
+  );
+  const stockChanged = changedBalanceLines.length > 0;
+  const mpksUnrestrictedChanged = changedBalanceLines.some(
+    ({ label }) => label === 'MPKS / UNRESTRICTED'
+  );
 
   const saveCurrentForm = (keepOpen: boolean) => {
     const cleanSku = sku.trim().toUpperCase();
@@ -200,16 +272,24 @@ export const MaterialModal: React.FC<MaterialModalProps> = ({
       return;
     }
 
-    if (Number.isNaN(parsedStock) || parsedStock < 0) {
+    if (!Number.isFinite(parsedStock) || parsedStock < 0) {
       setError('Stock quantity must be zero or a positive number.');
       return;
     }
-    if (Number.isNaN(qiVal) || qiVal < 0) {
+    if (!Number.isFinite(qiVal) || qiVal < 0) {
       setError('Quality Inspection quantity must be zero or a positive number.');
       return;
     }
-    if (Number.isNaN(blocVal) || blocVal < 0) {
+    if (!Number.isFinite(blocVal) || blocVal < 0) {
       setError('Bloc Loc (rejected) quantity must be zero or a positive number.');
+      return;
+    }
+    const invalidLocationBalance = LOCATION_BALANCE_FIELDS.find(({ field }) => {
+      const value = Number(locationBalances[field]);
+      return !Number.isFinite(value) || value < 0;
+    });
+    if (invalidLocationBalance) {
+      setError(`${invalidLocationBalance.label} quantity must be zero or a positive number.`);
       return;
     }
     if (Number.isNaN(priceVal) || priceVal < 0) {
@@ -262,6 +342,13 @@ export const MaterialModal: React.FC<MaterialModalProps> = ({
         binLocation: cleanBin,
         qualityInspectionQty: qiVal,
         blocLocQty: blocVal,
+        mpkpUnrestrictedQty: Number(locationBalances.mpkpUnrestrictedQty),
+        mpkpQualInsQty: Number(locationBalances.mpkpQualInsQty),
+        mpkpBlocLocQty: Number(locationBalances.mpkpBlocLocQty),
+        mpkwUnrestrictedQty: Number(locationBalances.mpkwUnrestrictedQty),
+        mpkwBlocLocQty: Number(locationBalances.mpkwBlocLocQty),
+        mpkwReturnQty: Number(locationBalances.mpkwReturnQty),
+        mpkwReworkQty: Number(locationBalances.mpkwReworkQty),
         unitPrice: priceVal,
         minReorderLevel: normalizedMsl,
         hsnCode: hsnCode.trim() || undefined,
@@ -291,6 +378,28 @@ export const MaterialModal: React.FC<MaterialModalProps> = ({
     e.preventDefault();
     saveCurrentForm(false);
   };
+
+  const renderLocationBalanceInput = ({
+    field,
+    label,
+  }: (typeof LOCATION_BALANCE_FIELDS)[number]) => (
+    <div key={field}>
+      <label className="block text-xs font-medium text-slate-700 mb-1">
+        {label} Qty ({unit})
+      </label>
+      <input
+        type="number"
+        step="0.0001"
+        min="0"
+        value={locationBalances[field]}
+        onChange={(e) =>
+          setLocationBalances((prev) => ({ ...prev, [field]: e.target.value }))
+        }
+        className="w-full px-3 py-2 text-sm font-mono tabular-nums border border-slate-300 rounded-md focus:outline-none focus:border-[#0070F2]"
+        required
+      />
+    </div>
+  );
 
   return (
     <div
@@ -390,7 +499,7 @@ export const MaterialModal: React.FC<MaterialModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                {editingMaterial ? 'Override Stock Qty' : 'Opening Stock Qty'}
+                {editingMaterial ? 'MPKS / UNRESTRICTED Qty' : 'Opening Stock Qty · MPKS'}
               </label>
               <input
                 type="number"
@@ -399,7 +508,7 @@ export const MaterialModal: React.FC<MaterialModalProps> = ({
                 value={currentStock}
                 onChange={(e) => setCurrentStock(e.target.value)}
                 className={`w-full px-3 py-2 text-sm font-mono tabular-nums border rounded-md focus:outline-none focus:border-[#0070F2] ${
-                  stockChanged ? 'border-amber-500 bg-amber-50/40' : 'border-slate-300'
+                  mpksUnrestrictedChanged ? 'border-amber-500 bg-amber-50/40' : 'border-slate-300'
                 }`}
                 required
               />
@@ -448,7 +557,7 @@ export const MaterialModal: React.FC<MaterialModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Quality Inspection Qty ({unit})
+                MPKS / QUAL_INS Qty ({unit})
               </label>
               <input
                 type="number"
@@ -463,7 +572,7 @@ export const MaterialModal: React.FC<MaterialModalProps> = ({
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Bloc Loc (Rejected Qty · {unit})
+                MPKS / BLOC_LOC Qty ({unit})
               </label>
               <input
                 type="number"
@@ -491,6 +600,49 @@ export const MaterialModal: React.FC<MaterialModalProps> = ({
               />
             </div>
           </div>
+
+          {editingMaterial && (
+            <section className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-3">
+              <div>
+                <h3 className="text-xs font-semibold text-slate-800">
+                  MPKP &amp; MPKW Physical Quantity Adjustments
+                </h3>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Enter counted balances by sub-location. RESERVE stays controlled by its
+                  production-order or customer allocation workflow.
+                </p>
+                <p className="mt-1 text-[11px] text-slate-600">
+                  MPKS / RESERVE: {editingMaterial.mpksReserveQty || 0} {unit}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                <div className="p-3 bg-white border border-slate-200 rounded-md space-y-3">
+                  <h4 className="text-xs font-semibold text-slate-700">MPKP · Production</h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {LOCATION_BALANCE_FIELDS.filter(({ field }) => field.startsWith('mpkp')).map(
+                      renderLocationBalanceInput
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    MPKP / RESERVE: {editingMaterial.mpkpReserveQty || 0} {unit}
+                  </p>
+                </div>
+
+                <div className="p-3 bg-white border border-slate-200 rounded-md space-y-3">
+                  <h4 className="text-xs font-semibold text-slate-700">MPKW · Warehouse</h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {LOCATION_BALANCE_FIELDS.filter(({ field }) => field.startsWith('mpkw')).map(
+                      renderLocationBalanceInput
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    MPKW / RESERVE: {editingMaterial.mpkwReserveQty || 0} {unit}
+                  </p>
+                </div>
+              </div>
+            </section>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
@@ -575,14 +727,20 @@ export const MaterialModal: React.FC<MaterialModalProps> = ({
           {stockChanged && editingMaterial && (
             <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-md space-y-2">
               <div className="text-xs font-semibold text-amber-900">
-                Stock Quantity Override Detected ({editingMaterial.currentStock} {editingMaterial.unit} →{' '}
-                {Number.isNaN(parsedStock) ? 0 : parsedStock} {unit})
+                Physical Count Adjustment
               </div>
+              <ul className="text-xs text-amber-900 list-disc pl-5">
+                {changedBalanceLines.map(({ label, previous, next }) => (
+                  <li key={label}>
+                    {label}: {previous} → {next} {unit}
+                  </li>
+                ))}
+              </ul>
               <input
                 type="text"
                 value={overrideReason}
                 onChange={(e) => setOverrideReason(e.target.value)}
-                placeholder="Mandatory audit reason (e.g., Physical cycle count reconciliation)"
+                placeholder="Required audit reason (e.g., Physical cycle count reconciliation)"
                 className="w-full px-3 py-2 text-sm bg-white border border-amber-300 rounded-md focus:outline-none focus:border-amber-600"
                 required
               />

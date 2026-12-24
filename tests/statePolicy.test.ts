@@ -80,6 +80,20 @@ test('viewer cannot change business collections', () => {
   );
 });
 
+test('only admins may change FG or SFG BOM collections', () => {
+  const current = state();
+  const planning = { userId: 'planning-1', name: 'Planner', roles: ['planning'] };
+  const director = { userId: 'director-1', name: 'Director', roles: ['director'] };
+
+  for (const section of ['bomItems', 'sfgBomItems'] as const) {
+    const next = structuredClone(current);
+    next[section] = [{ id: `${section}-1` }];
+    assert.equal(authorizeStateUpdate(current, next, planning).allowed, false);
+    assert.equal(authorizeStateUpdate(current, next, director).allowed, false);
+    assert.equal(authorizeStateUpdate(current, next, admin).allowed, true);
+  }
+});
+
 test('store updates require allowed material fields and an attributable movement', () => {
   const current = state();
   const next = structuredClone(current);
@@ -102,6 +116,25 @@ test('store updates require allowed material fields and an attributable movement
   const unattributed = structuredClone(next);
   unattributed.transactions[0].operatorName = 'Someone Else';
   assert.equal(authorizeStateUpdate(current, unattributed, store).allowed, false);
+});
+
+test('non-admin users cannot post direct physical-count stock overrides', () => {
+  const current = state();
+  const next = structuredClone(current);
+  next.materials[0].mpkpUnrestrictedQty = 8;
+  next.transactions = [
+    {
+      id: 'override-1',
+      materialId: 'm1',
+      movementCode: '701',
+      type: 'OVERRIDE',
+      operatorName: 'Store User',
+      operatorRole: 'store',
+    },
+  ];
+
+  assert.equal(authorizeStateUpdate(current, next, store).allowed, false);
+  assert.equal(authorizeStateUpdate(current, next, admin).allowed, true);
 });
 
 test('a non-admin cannot append a movement without changing the related stock balance', () => {

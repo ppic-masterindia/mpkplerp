@@ -227,6 +227,7 @@ import {
   SapMovementCode,
   SfgBomItem,
   SfgConfirmation,
+  SubLocationCode,
   SupplierProfile,
   ToastMessage,
   Transaction,
@@ -1257,6 +1258,13 @@ export default function App() {
       minReorderLevel?: number;
       binLocation: string;
       blocLocQty: number;
+      mpkpUnrestrictedQty: number;
+      mpkpQualInsQty: number;
+      mpkpBlocLocQty: number;
+      mpkwUnrestrictedQty: number;
+      mpkwBlocLocQty: number;
+      mpkwReturnQty: number;
+      mpkwReworkQty: number;
       unitPrice: number;
       hsnCode?: string;
       gstRate?: number;
@@ -1281,7 +1289,77 @@ export default function App() {
     };
 
     if (editingMaterial) {
-      const stockChanged = sanitizedPayload.currentStock !== editingMaterial.currentStock;
+      const balanceChanges: {
+        location: FactoryLocationCode;
+        subLocation: SubLocationCode;
+        previous: number;
+        resulting: number;
+      }[] = [
+        {
+          location: 'MPKS',
+          subLocation: 'UNRESTRICTED',
+          previous: editingMaterial.currentStock,
+          resulting: sanitizedPayload.currentStock,
+        },
+        {
+          location: 'MPKS',
+          subLocation: 'QUAL_INS',
+          previous: editingMaterial.qualityInspectionQty || 0,
+          resulting: sanitizedPayload.qualityInspectionQty,
+        },
+        {
+          location: 'MPKS',
+          subLocation: 'BLOC_LOC',
+          previous: editingMaterial.blocLocQty || 0,
+          resulting: sanitizedPayload.blocLocQty,
+        },
+        {
+          location: 'MPKP',
+          subLocation: 'UNRESTRICTED',
+          previous: editingMaterial.mpkpUnrestrictedQty || 0,
+          resulting: sanitizedPayload.mpkpUnrestrictedQty,
+        },
+        {
+          location: 'MPKP',
+          subLocation: 'QUAL_INS',
+          previous: editingMaterial.mpkpQualInsQty || 0,
+          resulting: sanitizedPayload.mpkpQualInsQty,
+        },
+        {
+          location: 'MPKP',
+          subLocation: 'BLOC_LOC',
+          previous: editingMaterial.mpkpBlocLocQty || 0,
+          resulting: sanitizedPayload.mpkpBlocLocQty,
+        },
+        {
+          location: 'MPKW',
+          subLocation: 'UNRESTRICTED',
+          previous: editingMaterial.mpkwUnrestrictedQty || 0,
+          resulting: sanitizedPayload.mpkwUnrestrictedQty,
+        },
+        {
+          location: 'MPKW',
+          subLocation: 'BLOC_LOC',
+          previous: editingMaterial.mpkwBlocLocQty || 0,
+          resulting: sanitizedPayload.mpkwBlocLocQty,
+        },
+        {
+          location: 'MPKW',
+          subLocation: 'RETURN',
+          previous: editingMaterial.mpkwReturnQty || 0,
+          resulting: sanitizedPayload.mpkwReturnQty,
+        },
+        {
+          location: 'MPKW',
+          subLocation: 'REWORK',
+          previous: editingMaterial.mpkwReworkQty || 0,
+          resulting: sanitizedPayload.mpkwReworkQty,
+        },
+      ];
+      const changedBalanceEntries = balanceChanges.filter(
+        ({ previous, resulting }) => previous !== resulting
+      );
+      const stockChanged = changedBalanceEntries.length > 0;
       const oldSkuUpper = editingMaterial.sku.trim().toUpperCase();
       const updatedMaterials = store.materials.map((m) =>
         m.id === editingMaterial.id
@@ -1353,29 +1431,31 @@ export default function App() {
 
       let nextTransactions = store.transactions;
       if (stockChanged) {
-        const overrideTxn: Transaction = {
-          id: createUniqueId('TXN'),
-          timestamp: now,
-          type: 'OVERRIDE',
-          movementCode: payload.currentStock >= editingMaterial.currentStock ? '701' : '702',
-          factoryLocation: 'MPKS',
-          fromLocation: 'MPKS / UNRESTRICTED',
-          toLocation: 'MPKS / UNRESTRICTED',
-          materialId: editingMaterial.id,
-          sku: payload.sku,
-          materialName: payload.name,
-          quantity: Math.abs(payload.currentStock - editingMaterial.currentStock),
-          unit: payload.unit,
-          previousStock: editingMaterial.currentStock,
-          resultingStock: payload.currentStock,
-          reference: `AUD-${now.slice(0, 10).replace(/-/g, '')}`,
-          counterparty: 'Admin Direct Stock Override',
-          batchOrLot: payload.binLocation,
-          remarks: overrideReason || 'Admin physical stock adjustment',
-          operatorName: activeUser.name,
-          operatorRole: activeUser.role,
-        };
-        nextTransactions = [overrideTxn, ...store.transactions];
+        const overrideTransactions = changedBalanceEntries.map(
+          (change): Transaction => ({
+            id: createUniqueId('TXN'),
+            timestamp: now,
+            type: 'OVERRIDE',
+            movementCode: change.resulting >= change.previous ? '701' : '702',
+            factoryLocation: change.location,
+            fromLocation: `${change.location} / ${change.subLocation}`,
+            toLocation: `${change.location} / ${change.subLocation}`,
+            materialId: editingMaterial.id,
+            sku: payload.sku,
+            materialName: payload.name,
+            quantity: Math.abs(change.resulting - change.previous),
+            unit: payload.unit,
+            previousStock: change.previous,
+            resultingStock: change.resulting,
+            reference: `AUD-${now.slice(0, 10).replace(/-/g, '')}`,
+            counterparty: 'Admin Direct Stock Override',
+            batchOrLot: payload.binLocation,
+            remarks: overrideReason || 'Admin physical stock adjustment',
+            operatorName: activeUser.name,
+            operatorRole: activeUser.role,
+          })
+        );
+        nextTransactions = [...overrideTransactions, ...store.transactions];
       }
 
       setStore((prev) => ({
@@ -1390,7 +1470,7 @@ export default function App() {
       );
       pushToast(
         'success',
-        stockChanged ? 'Master Updated & Stock Overridden' : 'Master Material Updated',
+        stockChanged ? 'Master Updated & Physical Counts Reconciled' : 'Master Material Updated',
         `${payload.sku} · ${payload.name}${
           bomSyncedCount > 0 ? ` · Synced ${bomSyncedCount} BOM line(s)` : ''
         }`
@@ -5620,8 +5700,8 @@ export default function App() {
   const handleSaveBomItem = (
     payload: SaveBomItemPayload
   ): { ok: boolean; error?: string } => {
-    if (!activeUser || !hasRoleOrAdmin(activeUser.roles, 'planning', 'director')) {
-      return { ok: false, error: 'Only Planning Department, Director, or Admin can edit Bill of Material.' };
+    if (!activeUser || !activeUser.roles.includes('admin')) {
+      return { ok: false, error: 'Only Admin can edit the Bill of Material.' };
     }
     const cleanFgCode = payload.fgCode.trim().toUpperCase();
     const cleanRmCode = payload.rmCode.trim().toUpperCase();
@@ -5905,7 +5985,7 @@ export default function App() {
   };
 
   const handleDeleteBomItem = (bomId: string) => {
-    if (!activeUser || !hasRoleOrAdmin(activeUser.roles, 'planning', 'director')) return;
+    if (!activeUser || !activeUser.roles.includes('admin')) return;
     const target = store.bomItems.find((b) => b.id === bomId);
     if (!target) return;
     setStore((prev) => ({
@@ -5924,8 +6004,8 @@ export default function App() {
     fileName: string,
     options?: { mode?: 'upsert' | 'new_fg_only' }
   ): { ok: boolean; error?: string; added?: number; updated?: number; materialsSynced?: number } => {
-    if (!activeUser || !hasRoleOrAdmin(activeUser.roles, 'planning', 'director')) {
-      return { ok: false, error: 'Only Planning Department, Director, or Admin can import BOM Excel.' };
+    if (!activeUser || !activeUser.roles.includes('admin')) {
+      return { ok: false, error: 'Only Admin can import BOM Excel.' };
     }
     if (!rows || rows.length === 0) {
       return { ok: false, error: 'No valid BOM rows to import.' };
@@ -7097,10 +7177,10 @@ export default function App() {
   const handleSaveSfgBomItem = (
     payload: SaveSfgBomRowPayload
   ): { ok: boolean; error?: string; masterBomSynced?: number } => {
-    if (!activeUser || !hasRoleOrAdmin(activeUser.roles, 'planning', 'director')) {
+    if (!activeUser || !activeUser.roles.includes('admin')) {
       return {
         ok: false,
-        error: 'Only Planning, Director, or Admin can edit SFG Bill of Material.',
+        error: 'Only Admin can edit the SFG Bill of Material.',
       };
     }
 
@@ -7249,7 +7329,7 @@ export default function App() {
   };
 
   const handleDeleteSfgBomItem = (id: string) => {
-    if (!activeUser || !hasRoleOrAdmin(activeUser.roles, 'planning', 'director')) return;
+    if (!activeUser || !activeUser.roles.includes('admin')) return;
     setStore((prev) => ({
       ...prev,
       sfgBomItems: (prev.sfgBomItems || []).filter((r) => r.id !== id),
@@ -7258,7 +7338,7 @@ export default function App() {
   };
 
   const handleDeleteSfgBomByFg = (fgCode: string) => {
-    if (!activeUser || !hasRoleOrAdmin(activeUser.roles, 'planning', 'director')) return;
+    if (!activeUser || !activeUser.roles.includes('admin')) return;
     const target = fgCode.trim().toUpperCase();
     setStore((prev) => ({
       ...prev,
@@ -7281,10 +7361,10 @@ export default function App() {
     materialsCreated?: number;
     masterBomSynced?: number;
   } => {
-    if (!activeUser || !hasRoleOrAdmin(activeUser.roles, 'planning', 'director')) {
+    if (!activeUser || !activeUser.roles.includes('admin')) {
       return {
         ok: false,
-        error: 'Only Planning, Director, or Admin can upload SFG Bill of Material.',
+        error: 'Only Admin can upload the SFG Bill of Material.',
       };
     }
 

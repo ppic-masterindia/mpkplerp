@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { BomItem, MaterialCategory, RawMaterial, Role, UnitType } from '../types/inventory';
-import { hasRoleOrAdmin, resolveRoles } from '../utils/accessControl';
+import { resolveRoles } from '../utils/accessControl';
 import { isFinishedGood } from '../utils/locations';
 import {
   ImportMismatchSummary,
@@ -109,7 +109,7 @@ export const BillOfMaterialPanel: React.FC<BillOfMaterialPanelProps> = ({
 }) => {
   const userRoles = resolveRoles(role, roles);
   const isAdmin = userRoles.includes('admin');
-  const canEdit = hasRoleOrAdmin(userRoles, 'planning', 'director');
+  const canEdit = isAdmin;
 
   const fgMaterials = useMemo(
     () => materials.filter((m) => isFinishedGood(m)),
