@@ -1052,12 +1052,37 @@ export default function App() {
       const poPruned = pruneExpiredPurchaseOrders(store);
       const txnPruned = pruneExpiredTransactions(poPruned.state);
       const nextToSave = poPruned.changed || txnPruned.changed ? txnPruned.state : store;
-      await syncStoreStateAsync(prevStoreRef.current || EMPTY_STORE, nextToSave);
-      prevStoreRef.current = nextToSave;
-    } catch {
-      // Proceed with reload even if sync returns early
+      const saveResult = await syncStoreStateAsync(
+        prevStoreRef.current || EMPTY_STORE,
+        nextToSave
+      );
+      if (!saveResult.ok) {
+        pushToast('error', 'Refresh Failed', saveResult.error || 'Unable to save before refreshing.');
+        return;
+      }
+
+      const refreshedStore = await initStoreStateAsync();
+      if (!refreshedStore.activeUserId) {
+        pushToast(
+          'error',
+          'Refresh Failed',
+          'Could not verify your signed-in session. Your current workspace is unchanged.'
+        );
+        return;
+      }
+      prevStoreRef.current = refreshedStore;
+      skipNextSyncRef.current = true;
+      setStore(refreshedStore);
+      pushToast('success', 'Workspace Refreshed', 'Latest ERP data loaded. Your session is active.');
+    } catch (error) {
+      pushToast(
+        'error',
+        'Refresh Failed',
+        error instanceof Error ? error.message : 'Unable to refresh the ERP workspace.'
+      );
+    } finally {
+      setIsRefreshing(false);
     }
-    window.location.reload();
   };
 
   const recordPasswordChanged = (targetUser: UserAccount) => {
