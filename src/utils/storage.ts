@@ -1427,6 +1427,22 @@ export async function initStoreStateAsync(
   }
 }
 
+export async function refreshStoreStateAsync(
+  knownActiveUserId?: string
+): Promise<{ ok: boolean; state?: PersistedStoreState; error?: string }> {
+  const pendingWriteResult = await writeQueue;
+  if (!pendingWriteResult.ok) return pendingWriteResult;
+
+  const state = await initStoreStateAsync(knownActiveUserId);
+  if (!state.activeUserId) {
+    return {
+      ok: false,
+      error: 'Could not verify your signed-in session or load the latest ERP data.',
+    };
+  }
+  return { ok: true, state };
+}
+
 export function syncStoreStateAsync(
   prev: PersistedStoreState,
   next: PersistedStoreState

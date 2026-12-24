@@ -280,6 +280,7 @@ import {
   pruneExpiredPurchaseOrders,
   pruneExpiredTransactions,
   replaceStoreStateAsync,
+  refreshStoreStateAsync,
   resetStoreStateAsync,
   syncStoreStateAsync,
 } from './utils/storage';
@@ -1049,28 +1050,28 @@ export default function App() {
       if (pendingSyncTimerRef.current !== null) {
         window.clearTimeout(pendingSyncTimerRef.current);
         pendingSyncTimerRef.current = null;
-      }
-      const poPruned = pruneExpiredPurchaseOrders(store);
-      const txnPruned = pruneExpiredTransactions(poPruned.state);
-      const nextToSave = poPruned.changed || txnPruned.changed ? txnPruned.state : store;
-      const saveResult = await syncStoreStateAsync(
-        prevStoreRef.current || EMPTY_STORE,
-        nextToSave
-      );
-      if (!saveResult.ok) {
-        pushToast('error', 'Refresh Failed', saveResult.error || 'Unable to save before refreshing.');
-        return;
+        const previousStore = prevStoreRef.current || EMPTY_STORE;
+        const pendingStore = latestStoreRef.current;
+        if (previousStore !== pendingStore) {
+          prevStoreRef.current = pendingStore;
+          const saveResult = await syncStoreStateAsync(previousStore, pendingStore);
+          if (!saveResult.ok) {
+            pushToast('error', 'Refresh Failed', saveResult.error || 'Unable to save pending changes.');
+            return;
+          }
+        }
       }
 
-      const refreshedStore = await initStoreStateAsync(store.activeUserId || undefined);
-      if (!refreshedStore.activeUserId) {
+      const refreshResult = await refreshStoreStateAsync(store.activeUserId || undefined);
+      if (!refreshResult.ok || !refreshResult.state) {
         pushToast(
           'error',
           'Refresh Failed',
-          'Could not verify your signed-in session. Your current workspace is unchanged.'
+          refreshResult.error || 'Unable to load the latest ERP data. Your current workspace is unchanged.'
         );
         return;
       }
+      const refreshedStore = refreshResult.state;
       prevStoreRef.current = refreshedStore;
       skipNextSyncRef.current = true;
       setStore(refreshedStore);

@@ -14,7 +14,7 @@ import {
   filterReadableState,
   prepareStateUpdate,
 } from '../server/statePolicy.js';
-import { initStoreStateAsync } from '../src/utils/storage.js';
+import { initStoreStateAsync, refreshStoreStateAsync } from '../src/utils/storage.js';
 
 function testState(): Record<string, unknown> {
   return {
@@ -220,6 +220,47 @@ test('in-app refresh retains its active user when older servers omit session met
     const loaded = await initStoreStateAsync(user.id);
     assert.equal(loaded.activeUserId, user.id);
     assert.equal(loaded.activeRole, user.role);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('refresh reads the latest server state without submitting a stale snapshot', async () => {
+  const originalFetch = globalThis.fetch;
+  const user = {
+    id: 'operator-a',
+    username: 'operator.a',
+    name: 'Operator A',
+    role: 'quality',
+    isActive: true,
+  };
+  const requests: string[] = [];
+  const state = {
+    ...testState(),
+    users: [user],
+    materials: [{ id: 'material-updated-by-another-user' }],
+  };
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    requests.push(`${init?.method || 'GET'} ${url}`);
+    const body =
+      url === '/api/bootstrap'
+        ? { initialized: true, setupRequired: false }
+        : url === '/api/state'
+          ? { state, session: { userId: user.id }, revision: '2' }
+          : null;
+    if (!body) throw new Error(`Unexpected request: ${url}`);
+    return new Response(JSON.stringify(body), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  try {
+    const result = await refreshStoreStateAsync(user.id);
+    assert.equal(result.ok, true);
+    assert.equal(result.state?.materials[0]?.id, 'material-updated-by-another-user');
+    assert.deepEqual(requests, ['GET /api/bootstrap', 'GET /api/state']);
   } finally {
     globalThis.fetch = originalFetch;
   }
