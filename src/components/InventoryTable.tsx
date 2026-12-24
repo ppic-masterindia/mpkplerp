@@ -406,16 +406,16 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
   const activeLocMeta = FACTORY_LOCATIONS[activeLocation];
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3">
       {/* Factory Location Switcher (MPKS · MPKP · MPKW) */}
-      <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-2xs">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      <div className="bg-white border border-slate-200 rounded-xl p-2.5 shadow-2xs">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
             <MapPin className="w-4 h-4 text-red-700 shrink-0" />
             <span>Factory Location Control</span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 flex-1 lg:max-w-3xl">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 flex-1 lg:max-w-3xl">
             {FACTORY_LOCATION_LIST.map((loc) => {
               const selected = activeLocation === loc.code;
               const count = locationCounts[loc.code];
@@ -424,7 +424,7 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
                   key={loc.code}
                   type="button"
                   onClick={() => setActiveLocation(loc.code)}
-                  className={`text-left px-3.5 py-2.5 rounded-lg border transition-all ${
+                  className={`text-left px-3 py-2 rounded-lg border transition-all ${
                     selected
                       ? 'bg-[#0B1220] text-white border-red-600 shadow-xs'
                       : 'bg-slate-50/80 text-slate-800 border-slate-200 hover:bg-white hover:border-slate-300'
@@ -462,12 +462,12 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
       </div>
 
       {/* KPI Summary Strip (Adapts to Active Factory Location) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3.5">
-        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5 gap-2.5">
+        <div className="bg-white border border-slate-200 rounded-xl p-3 shadow-2xs">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             Active SKUs · {activeLocMeta.code} ({activeLocMeta.department})
           </div>
-          <div className="mt-1.5 text-2xl font-display font-semibold text-slate-900 font-mono tabular-nums">
+          <div className="mt-1 text-xl font-display font-semibold text-slate-900 font-mono tabular-nums">
             {stats.totalSkus}
           </div>
           <div className="mt-1 text-xs text-slate-500">
@@ -477,23 +477,23 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs">
+        <div className="bg-white border border-slate-200 rounded-xl p-3 shadow-2xs">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             {activeLocMeta.code} / UNRESTRICTED Value
           </div>
-          <div className="mt-1.5 text-2xl font-display font-semibold text-slate-900 font-mono tabular-nums">
+          <div className="mt-1 text-xl font-display font-semibold text-slate-900 font-mono tabular-nums">
             {formatCurrencyINR(stats.unrestrictedValue)}
           </div>
           <div className="mt-1 text-xs text-slate-500">Current Stock valuation</div>
         </div>
 
         {activeLocation === 'MPKW' ? (
-          <div className="bg-white border border-indigo-200 rounded-xl p-4 shadow-2xs">
+          <div className="bg-white border border-indigo-200 rounded-xl p-3 shadow-2xs">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-indigo-700">
               MPKW / RESERVE Value
             </div>
             <div
-              className={`mt-1.5 text-2xl font-display font-semibold font-mono tabular-nums ${
+              className={`mt-1 text-xl font-display font-semibold font-mono tabular-nums ${
                 stats.reserveTotalValue > 0 ? 'text-indigo-700' : 'text-slate-900'
               }`}
             >
@@ -506,12 +506,12 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
             </div>
           </div>
         ) : (
-          <div className="bg-white border border-amber-200 rounded-xl p-4 shadow-2xs">
+          <div className="bg-white border border-amber-200 rounded-xl p-3 shadow-2xs">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-800">
               {activeLocMeta.code} / RESERVE (Prod RM)
             </div>
             <div
-              className={`mt-1.5 text-2xl font-display font-semibold font-mono tabular-nums ${
+              className={`mt-1 text-xl font-display font-semibold font-mono tabular-nums ${
                 stats.reserveTotalValue > 0 ? 'text-amber-800' : 'text-slate-900'
               }`}
             >
@@ -526,13 +526,13 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
         )}
 
         {activeLocation !== 'MPKW' ? (
-          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs">
+          <div className="bg-white border border-slate-200 rounded-xl p-3 shadow-2xs">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
               {activeLocMeta.code} / QUAL INS Value
               {activeLocation === 'MPKP' ? ' (FG Only)' : ''}
             </div>
             <div
-              className={`mt-1.5 text-2xl font-display font-semibold font-mono tabular-nums ${
+              className={`mt-1 text-xl font-display font-semibold font-mono tabular-nums ${
                 stats.qiTotalValue > 0 ? 'text-amber-700' : 'text-slate-900'
               }`}
             >
@@ -549,12 +549,12 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
             </div>
           </div>
         ) : (
-          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs">
+          <div className="bg-white border border-slate-200 rounded-xl p-3 shadow-2xs">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
               MPKW / BLOC LOC Value
             </div>
             <div
-              className={`mt-1.5 text-2xl font-display font-semibold font-mono tabular-nums ${
+              className={`mt-1 text-xl font-display font-semibold font-mono tabular-nums ${
                 stats.blocLocTotalValue > 0 ? 'text-red-700' : 'text-slate-900'
               }`}
             >
@@ -569,13 +569,13 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
         )}
 
         {activeLocation !== 'MPKW' ? (
-          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs">
+          <div className="bg-white border border-slate-200 rounded-xl p-3 shadow-2xs">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
               {activeLocMeta.code} / BLOC LOC Value
               {activeLocation === 'MPKS' ? ' (Rejected)' : ''}
             </div>
             <div
-              className={`mt-1.5 text-2xl font-display font-semibold font-mono tabular-nums ${
+              className={`mt-1 text-xl font-display font-semibold font-mono tabular-nums ${
                 stats.blocLocTotalValue > 0 ? 'text-red-700' : 'text-slate-900'
               }`}
             >
@@ -588,12 +588,12 @@ export const InventoryTable: React.FC<InventoryTableProps> = ({
             </div>
           </div>
         ) : (
-          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-2xs">
+          <div className="bg-white border border-slate-200 rounded-xl p-3 shadow-2xs">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
               MPKW / RETURN &amp; REWORK Value
             </div>
             <div
-              className={`mt-1.5 text-2xl font-display font-semibold font-mono tabular-nums ${
+              className={`mt-1 text-xl font-display font-semibold font-mono tabular-nums ${
                 stats.returnTotalValue + stats.reworkTotalValue > 0
                   ? 'text-orange-700'
                   : 'text-slate-900'

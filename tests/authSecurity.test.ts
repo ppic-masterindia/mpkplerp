@@ -139,6 +139,52 @@ test('server outage does not restore a cached browser identity', async () => {
   }
 });
 
+test('authenticated session identity is restored when loading server state', async () => {
+  const originalFetch = globalThis.fetch;
+  const user = {
+    id: 'operator-a',
+    username: 'operator.a',
+    name: 'Operator A',
+    role: 'quality',
+    roles: ['quality'],
+    isActive: true,
+  };
+  const state = {
+    ...testState(),
+    users: [user],
+    activeRole: null,
+    activeUserId: null,
+  };
+  globalThis.fetch = async (input) => {
+    const url = String(input);
+    if (url === '/api/bootstrap') {
+      return new Response(JSON.stringify({ initialized: true, setupRequired: false }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (url === '/api/state') {
+      return new Response(
+        JSON.stringify({
+          state,
+          session: { userId: user.id },
+          revision: '1',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  };
+
+  try {
+    const loaded = await initStoreStateAsync();
+    assert.equal(loaded.activeUserId, user.id);
+    assert.equal(loaded.activeRole, user.role);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('state reads respect order visibility while retaining shared ERP workflows', () => {
   const state = testState();
   state.materials = [{ id: 'material-1' }];

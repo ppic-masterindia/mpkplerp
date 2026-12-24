@@ -1403,7 +1403,20 @@ export async function initStoreStateAsync(): Promise<PersistedStoreState> {
     if (!updateServerRevision(body.revision)) {
       throw new Error('The ERP server returned an invalid state revision.');
     }
-    return body.state as PersistedStoreState;
+    const state = body.state as PersistedStoreState;
+    const sessionUserId =
+      typeof body.session?.userId === 'string' ? body.session.userId : null;
+    const sessionUser = sessionUserId
+      ? state.users.find((user) => user.id === sessionUserId && user.isActive)
+      : null;
+    if (!sessionUser) {
+      throw new Error('The ERP server returned an invalid authenticated session.');
+    }
+    return {
+      ...state,
+      activeRole: sessionUser.role,
+      activeUserId: sessionUser.id,
+    };
   } catch (error) {
     console.error('ERP state initialization failed.', error);
     return createUnauthenticatedState();

@@ -486,6 +486,7 @@ function startServer(): void {
             roles: session.roles,
           }
         ),
+        session: { userId: session.userId },
         revision: String(result.rows[0].revision),
         updatedAt: result.rows[0].updated_at,
       });
