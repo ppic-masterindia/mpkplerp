@@ -1,4 +1,4 @@
-import { RawMaterial, SalesOrder } from '../types/inventory';
+import { RawMaterial, SalesOrder, Transaction } from '../types/inventory';
 import { isFinishedGood } from './locations';
 
 export interface FgSalesPriceInfo {
@@ -10,10 +10,38 @@ export interface FgSalesPriceInfo {
 
 export interface EffectivePriceResult {
   unitPrice: number;
-  source: 'SALES_ORDER' | 'MASTER';
+  source: 'SALES_ORDER' | 'MASTER' | 'INWARD';
   soNumber?: string;
   customer?: string;
   orderDate?: string;
+}
+
+export function buildLatestInwardPriceMap(
+  transactions: Transaction[] = []
+): Map<string, number> {
+  const map = new Map<string, number>();
+  const sorted = [...transactions]
+    .filter((transaction) => transaction.type === 'INWARD')
+    .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
+
+  for (const transaction of sorted) {
+    const price = Number(transaction.unitPrice);
+    const poPrice = Number(transaction.poUnitPrice);
+    const effectivePrice =
+      Number.isFinite(price) && price > 0
+        ? price
+        : Number.isFinite(poPrice) && poPrice > 0
+          ? poPrice
+          : 0;
+    if (effectivePrice <= 0) continue;
+
+    if (transaction.materialId && !map.has(transaction.materialId)) {
+      map.set(transaction.materialId, Number(effectivePrice.toFixed(2)));
+    }
+    const sku = (transaction.sku || '').trim().toUpperCase();
+    if (sku && !map.has(sku)) map.set(sku, Number(effectivePrice.toFixed(2)));
+  }
+  return map;
 }
 
 /**
@@ -61,7 +89,8 @@ export function buildLatestFgSalesPriceMap(
  */
 export function getEffectiveUnitPrice(
   mat: Pick<RawMaterial, 'id' | 'sku' | 'materialCategory' | 'unitPrice'>,
-  salesPriceMap?: Map<string, FgSalesPriceInfo>
+  salesPriceMap?: Map<string, FgSalesPriceInfo>,
+  inwardPriceMap?: Map<string, number>
 ): EffectivePriceResult {
   if (isFinishedGood(mat) && salesPriceMap && salesPriceMap.size > 0) {
     const byId = salesPriceMap.get(mat.id);
@@ -78,15 +107,31 @@ export function getEffectiveUnitPrice(
     }
   }
   const fallback = Number(mat.unitPrice);
+  if (Number.isFinite(fallback) && fallback > 0) {
+    return {
+      unitPrice: fallback,
+      source: 'MASTER',
+    };
+  }
+  const inwardPrice =
+    inwardPriceMap?.get(mat.id) ??
+    inwardPriceMap?.get((mat.sku || '').trim().toUpperCase());
+  if (typeof inwardPrice === 'number' && Number.isFinite(inwardPrice) && inwardPrice > 0) {
+    return {
+      unitPrice: inwardPrice,
+      source: 'INWARD',
+    };
+  }
   return {
-    unitPrice: Number.isFinite(fallback) && fallback >= 0 ? fallback : 0,
+    unitPrice: 0,
     source: 'MASTER',
   };
 }
 
 export function resolveMaterialUnitPrice(
   mat: Pick<RawMaterial, 'id' | 'sku' | 'materialCategory' | 'unitPrice'>,
-  salesPriceMap?: Map<string, FgSalesPriceInfo>
+  salesPriceMap?: Map<string, FgSalesPriceInfo>,
+  inwardPriceMap?: Map<string, number>
 ): number {
-  return getEffectiveUnitPrice(mat, salesPriceMap).unitPrice;
+  return getEffectiveUnitPrice(mat, salesPriceMap, inwardPriceMap).unitPrice;
 }

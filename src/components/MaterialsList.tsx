@@ -8,9 +8,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { BomItem, RawMaterial, Role, SalesOrder } from '../types/inventory';
+import { BomItem, RawMaterial, Role, SalesOrder, Transaction } from '../types/inventory';
 import { hasRoleOrAdmin, resolveRoles } from '../utils/accessControl';
-import { isFinishedGood } from '../utils/locations';
+import { hasAnyStockAtLocation, isFinishedGood } from '../utils/locations';
 import {
   detectCatalogAndBomMismatches,
   normalizeItemCode,
@@ -23,7 +23,11 @@ import {
   formatNumber,
   formatTimestamp,
 } from '../utils/storage';
-import { buildLatestFgSalesPriceMap, getEffectiveUnitPrice } from '../utils/valuation';
+import {
+  buildLatestFgSalesPriceMap,
+  buildLatestInwardPriceMap,
+  getEffectiveUnitPrice,
+} from '../utils/valuation';
 import { sortRows, useTableSort } from '../utils/tableSort';
 import { MaterialMismatchBanner } from './MaterialMismatchBanner';
 import { PaginationBar } from './PaginationBar';
@@ -33,6 +37,7 @@ interface MaterialsListProps {
   materials: RawMaterial[];
   bomItems?: BomItem[];
   salesOrders?: SalesOrder[];
+  transactions?: Transaction[];
   role: Role;
   roles?: Role[];
   onAddMaterial: () => void;
@@ -61,6 +66,7 @@ export const MaterialsList: React.FC<MaterialsListProps> = ({
   materials,
   bomItems = [],
   salesOrders = [],
+  transactions = [],
   role,
   roles,
   onAddMaterial,
@@ -88,6 +94,7 @@ export const MaterialsList: React.FC<MaterialsListProps> = ({
     () => buildLatestFgSalesPriceMap(salesOrders),
     [salesOrders]
   );
+  const inwardPriceMap = useMemo(() => buildLatestInwardPriceMap(transactions), [transactions]);
 
   const stats = useMemo(() => {
     const totalCount = materials.length;
@@ -95,13 +102,19 @@ export const MaterialsList: React.FC<MaterialsListProps> = ({
     let belowMslCount = 0;
     let sumPrice = 0;
     let minPrice =
-      totalCount > 0 ? getEffectiveUnitPrice(materials[0], fgSalesPriceMap).unitPrice : 0;
+      totalCount > 0
+        ? getEffectiveUnitPrice(materials[0], fgSalesPriceMap, inwardPriceMap).unitPrice
+        : 0;
     let maxPrice = minPrice;
 
     for (let i = 0; i < totalCount; i += 1) {
       const m = materials[i];
-      const rate = getEffectiveUnitPrice(m, fgSalesPriceMap).unitPrice;
-      if (m.currentStock > 0 || (m.qualityInspectionQty || 0) > 0 || (m.blocLocQty || 0) > 0) {
+      const rate = getEffectiveUnitPrice(m, fgSalesPriceMap, inwardPriceMap).unitPrice;
+      if (
+        hasAnyStockAtLocation(m, 'MPKS') ||
+        hasAnyStockAtLocation(m, 'MPKP') ||
+        hasAnyStockAtLocation(m, 'MPKW')
+      ) {
         inStockCount += 1;
       }
       if (evaluateMaterialMsl(m).isBelowMsl) {
@@ -124,13 +137,15 @@ export const MaterialsList: React.FC<MaterialsListProps> = ({
       minPrice,
       maxPrice,
     };
-  }, [materials, fgSalesPriceMap]);
+  }, [materials, fgSalesPriceMap, inwardPriceMap]);
 
   const filteredMaterials = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
     return materials.filter((m) => {
       const hasStock =
-        m.currentStock > 0 || (m.qualityInspectionQty || 0) > 0 || (m.blocLocQty || 0) > 0;
+        hasAnyStockAtLocation(m, 'MPKS') ||
+        hasAnyStockAtLocation(m, 'MPKP') ||
+        hasAnyStockAtLocation(m, 'MPKW');
       if (filter === 'in_stock' && !hasStock) return false;
       if (filter === 'zero_stock' && hasStock) return false;
       if (filter === 'below_msl' && !evaluateMaterialMsl(m).isBelowMsl) return false;
@@ -164,7 +179,7 @@ export const MaterialsList: React.FC<MaterialsListProps> = ({
       sku: (m) => m.sku,
       name: (m) => m.name,
       unit: (m) => m.unit,
-      unitPrice: (m) => getEffectiveUnitPrice(m, fgSalesPriceMap).unitPrice,
+      unitPrice: (m) => getEffectiveUnitPrice(m, fgSalesPriceMap, inwardPriceMap).unitPrice,
       currentStock: (m) => evaluateMaterialMsl(m).basisStock,
       msl: (m) => evaluateMaterialMsl(m).msl,
       qualIns: (m) => m.qualityInspectionQty || 0,
@@ -172,7 +187,7 @@ export const MaterialsList: React.FC<MaterialsListProps> = ({
       bomUsage: (m) => bomCountMap.get(m.id) || 0,
       lastUpdated: (m) => m.lastUpdatedAt,
     });
-  }, [filteredMaterials, matSort, fgSalesPriceMap, bomCountMap]);
+  }, [filteredMaterials, matSort, fgSalesPriceMap, inwardPriceMap, bomCountMap]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -220,7 +235,7 @@ export const MaterialsList: React.FC<MaterialsListProps> = ({
           <div className="mt-1.5 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
             {formatCurrencyINR(stats.avgPrice)}
           </div>
-          <div className="mt-1 text-xs text-slate-500">Across all registered RM codes</div>
+          <div className="mt-1 text-xs text-slate-500">Across all registered materials</div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-lg p-4">
@@ -228,7 +243,7 @@ export const MaterialsList: React.FC<MaterialsListProps> = ({
           <div className="mt-1.5 text-xl font-semibold text-slate-900 font-mono tabular-nums">
             {formatCurrencyINR(stats.minPrice)} – {formatCurrencyINR(stats.maxPrice)}
           </div>
-          <div className="mt-1 text-xs text-slate-500">Lowest to highest RM unit rate</div>
+          <div className="mt-1 text-xs text-slate-500">Lowest to highest material unit rate</div>
         </div>
       </div>
 
@@ -289,7 +304,9 @@ export const MaterialsList: React.FC<MaterialsListProps> = ({
           <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
-              onClick={() => exportMaterialsListExcel(sortedMaterials, salesOrders, bomItems)}
+              onClick={() =>
+                exportMaterialsListExcel(sortedMaterials, salesOrders, bomItems, transactions)
+              }
               title="Export Materials List table exactly as displayed"
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
             >
@@ -357,8 +374,9 @@ export const MaterialsList: React.FC<MaterialsListProps> = ({
                   align="right"
                   className="py-3 px-4 text-right whitespace-nowrap"
                 >
-                  Current Stock
+                  MSL Basis Stock
                 </SortableTh>
+                <th className="py-3 px-4 text-right whitespace-nowrap">Customer Return</th>
                 <SortableTh
                   sortKey="msl"
                   sort={matSort}
@@ -410,9 +428,9 @@ export const MaterialsList: React.FC<MaterialsListProps> = ({
             <tbody className="divide-y divide-slate-200 text-sm">
               {filteredMaterials.length === 0 ? (
                 <tr>
-                  <td colSpan={canMove ? 11 : 10} className="py-12 px-4 text-center">
+                  <td colSpan={canMove ? 12 : 11} className="py-12 px-4 text-center">
                     <div className="text-sm font-medium text-slate-700">
-                      No raw materials match your search or filter.
+                      No materials match your search or filter.
                     </div>
                     <div className="mt-1 text-xs text-slate-500">
                       Clear the search query or switch to All to view every registered raw material.
@@ -483,7 +501,7 @@ export const MaterialsList: React.FC<MaterialsListProps> = ({
 
                       <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap align-top">
                         {(() => {
-                          const priceInfo = getEffectiveUnitPrice(mat, fgSalesPriceMap);
+                          const priceInfo = getEffectiveUnitPrice(mat, fgSalesPriceMap, inwardPriceMap);
                           return (
                             <>
                               <div className="font-semibold text-slate-900">
@@ -492,6 +510,8 @@ export const MaterialsList: React.FC<MaterialsListProps> = ({
                               <div className="text-[11px] text-slate-500 mt-0.5">
                                 {isFg && priceInfo.source === 'SALES_ORDER'
                                   ? `SO Rate · ${priceInfo.soNumber}`
+                                  : priceInfo.source === 'INWARD'
+                                    ? `Latest Inward Rate · per ${mat.unit}`
                                   : `per ${mat.unit}`}
                               </div>
                             </>
@@ -512,6 +532,16 @@ export const MaterialsList: React.FC<MaterialsListProps> = ({
                         <div className="text-[10px] font-sans text-slate-500 mt-0.5">
                           {mslStatus.basisLocation} ({isFg ? 'Warehouse' : 'Store'})
                         </div>
+                      </td>
+
+                      <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap align-top">
+                        {(mat.mpkwReturnQty || 0) > 0 ? (
+                          <span className="font-semibold text-amber-700">
+                            {formatNumber(mat.mpkwReturnQty || 0)}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">0</span>
+                        )}
                       </td>
 
                       <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap align-top">

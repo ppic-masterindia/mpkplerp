@@ -14,7 +14,45 @@ import {
   filterReadableState,
   prepareStateUpdate,
 } from '../server/statePolicy.js';
-import { initStoreStateAsync, refreshStoreStateAsync } from '../src/utils/storage.js';
+import {
+  checkCloudSession,
+  initStoreStateAsync,
+  refreshStoreStateAsync,
+} from '../src/utils/storage.js';
+
+test('cloud heartbeat distinguishes connected, expired, and unreachable sessions', async () => {
+  const originalFetch = globalThis.fetch;
+  let responseStatus = 200;
+  globalThis.fetch = async (input) => {
+    assert.equal(String(input), '/api/session/heartbeat');
+    return new Response(JSON.stringify({ error: 'Authentication required' }), {
+      status: responseStatus,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  try {
+    assert.deepEqual(await checkCloudSession(), { ok: true, authenticated: true });
+
+    responseStatus = 401;
+    assert.deepEqual(await checkCloudSession(), {
+      ok: false,
+      authenticated: false,
+      error: 'Authentication required',
+    });
+
+    globalThis.fetch = async () => {
+      throw new Error('ERP cloud unavailable');
+    };
+    assert.deepEqual(await checkCloudSession(), {
+      ok: false,
+      authenticated: true,
+      error: 'ERP cloud unavailable',
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
 
 function testState(): Record<string, unknown> {
   return {

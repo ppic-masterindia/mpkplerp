@@ -41,7 +41,11 @@ import {
 import { FACTORY_LOCATIONS, getLocationQty, isFinishedGood } from './locations';
 import { evaluateMaterialMsl } from './msl';
 import { resolveTransactionMovementMeta } from './movementCodes';
-import { buildLatestFgSalesPriceMap, resolveMaterialUnitPrice } from './valuation';
+import {
+  buildLatestFgSalesPriceMap,
+  buildLatestInwardPriceMap,
+  resolveMaterialUnitPrice,
+} from './valuation';
 import {
   computePlannedOrderMetrics,
   computeProductionOrderMetrics,
@@ -1315,6 +1319,39 @@ export async function changePasswordOnServer(
   }
 }
 
+export async function checkCloudSession(): Promise<{
+  ok: boolean;
+  authenticated: boolean;
+  error?: string;
+}> {
+  try {
+    const response = await fetch('/api/session/heartbeat', {
+      credentials: 'include',
+    });
+    const body = await response.json().catch(() => ({}));
+    if (response.status === 401) {
+      return {
+        ok: false,
+        authenticated: false,
+        error: body.error || 'Your ERP session has expired.',
+      };
+    }
+    return response.ok
+      ? { ok: true, authenticated: true }
+      : {
+          ok: false,
+          authenticated: true,
+          error: body.error || 'Unable to reach the ERP cloud service.',
+        };
+  } catch (error) {
+    return {
+      ok: false,
+      authenticated: true,
+      error: error instanceof Error ? error.message : 'Unable to reach the ERP cloud service.',
+    };
+  }
+}
+
 export async function logoutFromServer(): Promise<void> {
   serverRevision = null;
   try {
@@ -2392,16 +2429,20 @@ export function exportAgingStockExcel(rows: LocationAgingRow[]): void {
 export function exportMaterialsListExcel(
   materials: RawMaterial[],
   salesOrders?: SalesOrder[],
-  bomItems?: BomItem[]
+  bomItems?: BomItem[],
+  transactions?: Transaction[]
 ): void {
   const fgSalesPriceMap = buildLatestFgSalesPriceMap(salesOrders);
+  const inwardPriceMap = buildLatestInwardPriceMap(transactions);
   const allBomItems = bomItems || [];
   const headers = [
     'RM / FG Code',
+    'Material Type',
     'Description',
     'UOM',
     'Unit Price (INR)',
-    'Current Stock',
+    'MSL Basis Stock',
+    'Customer Return (MPKW)',
     'MSL (Min Stock)',
     'Quality Insp.',
     'Bloc Loc',
@@ -2412,7 +2453,7 @@ export function exportMaterialsListExcel(
     const isFg = isFinishedGood(mat);
     const mslStatus = evaluateMaterialMsl(mat);
     const effectiveUnitPrice = Number(
-      resolveMaterialUnitPrice(mat, fgSalesPriceMap).toFixed(2)
+      resolveMaterialUnitPrice(mat, fgSalesPriceMap, inwardPriceMap).toFixed(2)
     );
     const qiQty = Number((mat.qualityInspectionQty || 0).toFixed(4));
     const blocQty = Number((mat.blocLocQty || 0).toFixed(4));
@@ -2433,10 +2474,18 @@ export function exportMaterialsListExcel(
 
     return [
       mat.sku,
+      isFg
+        ? 'FG'
+        : mat.materialCategory === 'SFG'
+          ? 'SFG'
+          : mat.materialCategory === 'CONSUMABLES'
+            ? 'CONSUMABLES'
+            : 'RM',
       mat.name,
       mat.unit,
       effectiveUnitPrice,
       Number(mslStatus.basisStock.toFixed(4)),
+      Number((mat.mpkwReturnQty || 0).toFixed(4)),
       mslStatus.hasMsl && mslStatus.msl !== undefined
         ? Number(mslStatus.msl.toFixed(4))
         : 'Optional',

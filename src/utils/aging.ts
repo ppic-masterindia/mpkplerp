@@ -357,7 +357,8 @@ export function buildAllLocationsAgingRows(
   materials: RawMaterial[],
   transactions: Transaction[] = [],
   salesOrders: SalesOrder[] = [],
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  inwardPriceMap?: Map<string, number>
 ): LocationAgingRow[] {
   const agingMap = buildLocationAgingMap(materials, transactions, nowMs);
   const fgSalesPriceMap = buildLatestFgSalesPriceMap(salesOrders);
@@ -367,7 +368,7 @@ export function buildAllLocationsAgingRows(
     const mat = materials[i];
     const isFg = isFinishedGood(mat);
     const isSfg = isSemiFinishedGood(mat);
-    const unitPrice = getEffectiveUnitPrice(mat, fgSalesPriceMap).unitPrice;
+    const unitPrice = getEffectiveUnitPrice(mat, fgSalesPriceMap, inwardPriceMap).unitPrice;
 
     for (let j = 0; j < ALL_LOCATIONS.length; j += 1) {
       const loc = ALL_LOCATIONS[j];

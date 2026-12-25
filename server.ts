@@ -379,6 +379,15 @@ function startServer(): void {
     response.json({ ok: true });
   });
 
+  app.get('/api/session/heartbeat', requireAuthenticatedSession, async (_request, response, next) => {
+    try {
+      await pool.query('SELECT 1');
+      response.json({ ok: true });
+    } catch (error) {
+      next(error);
+    }
+  });
+
   app.post('/api/auth/password', async (request, response, next) => {
     let client: pg.PoolClient | null = null;
     let transactionOpen = false;

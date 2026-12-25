@@ -21,7 +21,11 @@ import {
   formatNumber,
   formatTimestamp,
 } from '../utils/storage';
-import { buildLatestFgSalesPriceMap, getEffectiveUnitPrice } from '../utils/valuation';
+import {
+  buildLatestFgSalesPriceMap,
+  buildLatestInwardPriceMap,
+  getEffectiveUnitPrice,
+} from '../utils/valuation';
 import { sortRows, useTableSort } from '../utils/tableSort';
 import { PaginationBar } from './PaginationBar';
 import { SortableTh } from './SortableTh';
@@ -76,10 +80,18 @@ export const ValuationReport: React.FC<ValuationReportProps> = ({
     () => buildLatestFgSalesPriceMap(salesOrders),
     [salesOrders]
   );
+  const inwardPriceMap = useMemo(() => buildLatestInwardPriceMap(transactions), [transactions]);
 
   const allAgingRows = useMemo(
-    () => buildAllLocationsAgingRows(materials, transactions, salesOrders),
-    [materials, transactions, salesOrders]
+    () =>
+      buildAllLocationsAgingRows(
+        materials,
+        transactions,
+        salesOrders,
+        Date.now(),
+        inwardPriceMap
+      ),
+    [materials, transactions, salesOrders, inwardPriceMap]
   );
 
   const agingLocationCounts = useMemo(() => {
@@ -166,7 +178,7 @@ export const ValuationReport: React.FC<ValuationReportProps> = ({
     const rawRows = materials.map((m) => {
       const isFg = isFinishedGood(m);
       const isSfg = isSemiFinishedGood(m);
-      const priceInfo = getEffectiveUnitPrice(m, fgSalesPriceMap);
+      const priceInfo = getEffectiveUnitPrice(m, fgSalesPriceMap, inwardPriceMap);
       const rate = priceInfo.unitPrice;
 
       // RM/SFG valued on Store (MPKS) + Shop-floor (MPKP) + Warehouse (MPKW Unrestricted + Rework); FG valued on Warehouse (MPKW Unrestricted + Reserve + Rework) + MPKP Unrestricted
@@ -174,10 +186,12 @@ export const ValuationReport: React.FC<ValuationReportProps> = ({
         ? (m.mpkwUnrestrictedQty || 0) +
           (m.mpkwReserveQty || 0) +
           (m.mpkwReworkQty || 0) +
+          (m.mpkwReturnQty || 0) +
           (m.mpkpUnrestrictedQty || 0)
         : (m.currentStock || 0) +
           (m.mpkpUnrestrictedQty || 0) +
           (m.mpkwUnrestrictedQty || 0) +
+          (m.mpkwReturnQty || 0) +
           (m.mpkwReworkQty || 0);
       const qiQty = isFg ? m.mpkpQualInsQty || 0 : m.qualityInspectionQty || 0;
       const blocQty = isFg
@@ -200,6 +214,7 @@ export const ValuationReport: React.FC<ValuationReportProps> = ({
         id: m.id,
         sku: m.sku,
         name: m.name,
+        category: isFg ? 'FG' : isSfg ? 'SFG' : m.materialCategory === 'CONSUMABLES' ? 'CONSUMABLES' : 'RM',
         isFg,
         isSfg,
         unit: m.unit,
@@ -229,7 +244,7 @@ export const ValuationReport: React.FC<ValuationReportProps> = ({
       totalFgValue: fgTotal,
       materialValuationRows: rows,
     };
-  }, [materials, fgSalesPriceMap]);
+  }, [materials, fgSalesPriceMap, inwardPriceMap]);
 
   const { overrideLogs, movementSummary } = useMemo(() => {
     let inwardCount = 0;
@@ -791,10 +806,12 @@ export const ValuationReport: React.FC<ValuationReportProps> = ({
                               ? 'bg-red-50 text-red-700'
                               : row.isSfg
                                 ? 'bg-violet-50 text-violet-800'
-                                : 'bg-slate-100 text-slate-600'
+                                : row.category === 'CONSUMABLES'
+                                  ? 'bg-teal-50 text-teal-800'
+                                  : 'bg-slate-100 text-slate-600'
                           }`}
                         >
-                          {row.isFg ? 'FG' : row.isSfg ? 'SFG' : 'RM'}
+                          {row.category}
                         </span>
                       </div>
                       <div className="font-medium text-slate-900">{row.name}</div>
@@ -809,11 +826,15 @@ export const ValuationReport: React.FC<ValuationReportProps> = ({
                       <div className="text-[10px] font-sans text-slate-500 mt-0.5">
                         {row.isFg && row.priceSource === 'SALES_ORDER'
                           ? `SO · ${row.soNumber}`
-                          : row.isFg
-                            ? 'Master FG Rate'
-                            : row.isSfg
-                              ? 'SFG Rate (Materials List)'
-                              : 'RM Cost'}
+                          : row.priceSource === 'INWARD'
+                            ? 'Latest Inward Invoice Rate'
+                            : row.isFg
+                              ? 'Master FG Rate'
+                              : row.isSfg
+                                ? 'SFG Rate (Materials List)'
+                                : row.category === 'CONSUMABLES'
+                                  ? 'Consumables Cost'
+                                  : 'RM Cost'}
                       </div>
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">

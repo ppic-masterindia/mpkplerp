@@ -277,6 +277,7 @@ import {
   loginToServer,
   logoutFromServer,
   changePasswordOnServer,
+  checkCloudSession,
   pruneExpiredPurchaseOrders,
   pruneExpiredTransactions,
   replaceStoreStateAsync,
@@ -361,6 +362,7 @@ export default function App() {
   const skipNextSyncRef = useRef(false);
   const notificationsRef = useRef<HTMLDivElement | null>(null);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
+  const cloudConnectionWarningRef = useRef(false);
   const prevMslSnapshotRef = useRef<Map<
     string,
     { basisStock: number; msl: number | undefined; isBelowMsl: boolean }
@@ -1031,7 +1033,7 @@ export default function App() {
     }
   };
 
-  const handleSignOut = () => {
+  const clearSignedInState = () => {
     void logoutFromServer();
     setIsNotificationsOpen(false);
     setIsAccountMenuOpen(false);
@@ -1040,6 +1042,77 @@ export default function App() {
     setStore((prev) => ({ ...prev, activeRole: null, activeUserId: null }));
     setActiveTab('inventory');
   };
+
+  const handleSignOut = () => {
+    clearSignedInState();
+  };
+
+  useEffect(() => {
+    if (!isHydrated || !store.activeUserId) {
+      cloudConnectionWarningRef.current = false;
+      return;
+    }
+
+    const checkConnection = async () => {
+      const result = await checkCloudSession();
+      if (!result.authenticated) {
+        handleSignOut();
+        return;
+      }
+      if (!result.ok && !cloudConnectionWarningRef.current) {
+        cloudConnectionWarningRef.current = true;
+        pushToast('warning', 'Cloud Connection Issue', result.error);
+      } else if (result.ok && cloudConnectionWarningRef.current) {
+        cloudConnectionWarningRef.current = false;
+        pushToast('success', 'Cloud Connection Restored', 'ERP data sync is available again.');
+      }
+    };
+
+    void checkConnection();
+    const intervalId = window.setInterval(() => {
+      void checkConnection();
+    }, 5 * 60 * 1000);
+    return () => window.clearInterval(intervalId);
+  }, [isHydrated, store.activeUserId]);
+
+  useEffect(() => {
+    if (!isHydrated || !store.activeUserId) return;
+
+    let timeoutId: number;
+    const resetIdleTimeout = () => {
+      window.clearTimeout(timeoutId);
+      timeoutId = window.setTimeout(() => {
+        void logoutFromServer().then(() => {
+          setIsNotificationsOpen(false);
+          setIsAccountMenuOpen(false);
+          setIsChangePasswordOpen(false);
+          skipNextSyncRef.current = true;
+          setStore((prev) => ({ ...prev, activeRole: null, activeUserId: null }));
+          setActiveTab('inventory');
+          window.location.reload();
+        });
+      }, 30 * 60 * 1000);
+    };
+    const activityEvents: Array<keyof WindowEventMap> = [
+      'pointerdown',
+      'pointermove',
+      'keydown',
+      'touchstart',
+      'scroll',
+      'wheel',
+    ];
+
+    resetIdleTimeout();
+    activityEvents.forEach((eventName) =>
+      window.addEventListener(eventName, resetIdleTimeout, { passive: true })
+    );
+    return () => {
+      window.clearTimeout(timeoutId);
+      activityEvents.forEach((eventName) =>
+        window.removeEventListener(eventName, resetIdleTimeout)
+      );
+    };
+  }, [isHydrated, store.activeUserId]);
 
   const handleRefreshApp = async () => {
     if (isRefreshing) return;
@@ -9333,6 +9406,7 @@ export default function App() {
               materials={store.materials}
               bomItems={store.bomItems}
               salesOrders={store.salesOrders}
+              transactions={store.transactions}
               role={role}
               roles={activeRoles}
               onAddMaterial={() => {
