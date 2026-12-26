@@ -403,12 +403,12 @@ export const MaterialModal: React.FC<MaterialModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-2 sm:p-4 overflow-hidden"
+      className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-start sm:items-center justify-center p-2 sm:p-4 overflow-y-auto"
       role="dialog"
       aria-modal="true"
       aria-labelledby="material-modal-title"
     >
-      <div className="bg-white border border-slate-200 rounded-lg max-w-2xl w-full max-h-[calc(100dvh-1rem)] sm:max-h-[calc(100dvh-2rem)] p-4 sm:p-5 shadow-xl flex flex-col overflow-hidden">
+      <div className={`bg-white border border-slate-200 rounded-lg ${editingMaterial ? 'max-w-6xl' : 'max-w-2xl'} w-full max-h-[calc(100dvh-1rem)] sm:max-h-[calc(100dvh-2rem)] p-4 sm:p-5 shadow-xl flex flex-col overflow-hidden`}>
         <div className="flex items-start justify-between gap-4 pb-3 border-b border-slate-200 shrink-0">
           <div>
             <h2 id="material-modal-title" className="text-lg font-semibold text-slate-900">
@@ -430,15 +430,22 @@ export const MaterialModal: React.FC<MaterialModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="mt-3 space-y-3 overflow-y-auto min-h-0 pr-1">
+        <form
+          onSubmit={handleSubmit}
+          className={`mt-3 flex-1 min-h-0 overflow-y-auto pr-1 ${
+            editingMaterial
+              ? 'grid grid-cols-1 lg:grid-cols-2 gap-x-4 gap-y-3 content-start'
+              : 'space-y-3'
+          }`}
+        >
           {error && (
-            <div className="p-3 bg-red-50 border border-red-200 rounded-md flex items-start gap-2.5 text-sm text-red-800">
+            <div className="lg:col-span-2 p-3 bg-red-50 border border-red-200 rounded-md flex items-start gap-2.5 text-sm text-red-800">
               <AlertCircle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Material Code</label>
               <input
@@ -486,7 +493,7 @@ export const MaterialModal: React.FC<MaterialModalProps> = ({
           </div>
 
           {liveMismatchWarnings.length > 0 && (
-            <div className="p-3 bg-amber-50 border border-amber-300 rounded-md flex items-start gap-2.5 text-xs text-amber-950">
+            <div className="lg:col-span-2 p-3 bg-amber-50 border border-amber-300 rounded-md flex items-start gap-2.5 text-xs text-amber-950">
               <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
               <div className="space-y-1">
                 {liveMismatchWarnings.map((w, idx) => (
@@ -602,7 +609,7 @@ export const MaterialModal: React.FC<MaterialModalProps> = ({
           </div>
 
           {editingMaterial && (
-            <section className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-3">
+            <section className="lg:col-span-2 p-3 bg-slate-50 border border-slate-200 rounded-md space-y-3">
               <div>
                 <h3 className="text-xs font-semibold text-slate-800">
                   MPKP &amp; MPKW Physical Quantity Adjustments
@@ -725,7 +732,7 @@ export const MaterialModal: React.FC<MaterialModalProps> = ({
           )}
 
           {stockChanged && editingMaterial && (
-            <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-md space-y-2">
+            <div className="lg:col-span-2 p-3.5 bg-amber-50 border border-amber-200 rounded-md space-y-2">
               <div className="text-xs font-semibold text-amber-900">
                 Physical Count Adjustment
               </div>
@@ -747,7 +754,7 @@ export const MaterialModal: React.FC<MaterialModalProps> = ({
             </div>
           )}
 
-          <div className="sticky bottom-0 pt-3 pb-1 bg-white border-t border-slate-200 flex flex-wrap items-center justify-end gap-2.5">
+          <div className="lg:col-span-2 sticky bottom-0 pt-3 pb-1 bg-white border-t border-slate-200 flex flex-wrap items-center justify-end gap-2.5">
             <button
               type="button"
               onClick={onClose}
