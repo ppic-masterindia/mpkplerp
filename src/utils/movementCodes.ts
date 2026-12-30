@@ -105,8 +105,19 @@ export function resolveTransactionMovementMeta(
   txn: Pick<
     Transaction,
     'type' | 'movementCode' | 'reference' | 'batchOrLot' | 'previousStock' | 'resultingStock'
-  >
+  > &
+    Partial<Pick<Transaction, 'factoryLocation' | 'toLocation'>>
 ): SapMovementMeta {
+  if (
+    txn.movementCode === '101' &&
+    (txn.factoryLocation === 'MPKW' || txn.toLocation === 'MPKW / UNRESTRICTED')
+  ) {
+    return {
+      code: '101',
+      shortLabel: 'Vendor Inward → MPKW',
+      description: 'Direct vendor receipt into MPKW / UNRESTRICTED',
+    };
+  }
   if (txn.movementCode && SAP_MOVEMENT_META[txn.movementCode]) {
     return SAP_MOVEMENT_META[txn.movementCode];
   }

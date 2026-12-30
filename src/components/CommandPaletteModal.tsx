@@ -341,6 +341,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     if (isAdmin) {
       [
         'inward',
+        'warehouse_inward',
         'quality_approval',
         'outward',
         'fg_transfer',
@@ -370,6 +371,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         allowed.add('scrap');
       }
       if (hasRole(activeRoles, 'warehouse')) {
+        allowed.add('warehouse_inward');
         allowed.add('fg_transfer');
         allowed.add('warehouse_ops');
         allowed.add('warehouse_rework');
@@ -392,6 +394,18 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         keywords: '101 inward grn receipt mpks po supplier',
         icon: <ArrowDownToLine className="w-4 h-4 text-emerald-700" />,
         onSelect: () => onNavigateMovementMode('inward'),
+      });
+    }
+    if (allowed.has('warehouse_inward')) {
+      list.push({
+        id: 'mvt-101-mpkw',
+        section: 'Shop-Floor Movements',
+        tcode: '101',
+        title: '101 · Vendor Inward → MPKW / UNRESTRICTED',
+        subtitle: 'Receive listed or custom items directly into Warehouse stock',
+        keywords: '101 vendor inward receipt mpkw unrestricted warehouse custom item',
+        icon: <ArrowDownToLine className="w-4 h-4 text-blue-700" />,
+        onSelect: () => onNavigateMovementMode('warehouse_inward'),
       });
     }
     if (allowed.has('quality_approval')) {

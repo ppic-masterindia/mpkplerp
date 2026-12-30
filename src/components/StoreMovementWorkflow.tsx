@@ -51,6 +51,7 @@ import { SuggestionInput } from './SuggestionInput';
 
 export type StoreMovementMode =
   | 'inward'
+  | 'warehouse_inward'
   | 'quality_approval'
   | 'outward'
   | 'fg_transfer'
@@ -82,6 +83,24 @@ export interface InwardOutwardBatchPayload {
   productionOrderId?: string;
   prodOrderNumber?: string;
   fgSku?: string;
+}
+
+export interface WarehouseInwardPayload {
+  reference: string;
+  supplier: string;
+  date: string;
+  remarks: string;
+  items: Array<{
+    materialId?: string;
+    customMaterial?: {
+      sku: string;
+      name: string;
+      unit: UnitType;
+    };
+    quantity: number;
+    invoiceUnitPrice: number;
+    batchOrLot?: string;
+  }>;
 }
 
 export interface FgMovementPayload {
@@ -175,6 +194,7 @@ interface StoreMovementWorkflowProps {
   mode: StoreMovementMode;
   onModeChange: (mode: StoreMovementMode) => void;
   onSubmitInwardOutward: (payload: InwardOutwardBatchPayload) => { ok: boolean; error?: string };
+  onSubmitWarehouseInward: (payload: WarehouseInwardPayload) => { ok: boolean; error?: string };
   onSubmitQualityApproval: (payload: QualityApprovalPayload) => { ok: boolean; error?: string };
   onSubmitFgMovement: (payload: FgMovementPayload) => { ok: boolean; error?: string };
   onSubmitWarehouseMovement: (payload: WarehouseMovementPayload) => { ok: boolean; error?: string };
@@ -253,6 +273,7 @@ const DEFAULT_TRANSPORTERS = [
 const ALLOWED_MODES_BY_ROLE: Record<Role, StoreMovementMode[]> = {
   admin: [
     'inward',
+    'warehouse_inward',
     'quality_approval',
     'outward',
     'fg_transfer',
@@ -265,7 +286,7 @@ const ALLOWED_MODES_BY_ROLE: Record<Role, StoreMovementMode[]> = {
   store: ['inward', 'outward', 'warehouse_rework', 'internal_bloc', 'supplier_return'],
   quality: ['quality_approval', 'internal_bloc', 'scrap'],
   production: ['outward', 'fg_transfer', 'internal_bloc', 'scrap'],
-  warehouse: ['fg_transfer', 'warehouse_ops', 'warehouse_rework', 'internal_bloc', 'scrap'],
+  warehouse: ['warehouse_inward', 'fg_transfer', 'warehouse_ops', 'warehouse_rework', 'internal_bloc', 'scrap'],
   planning: [],
   director: [],
   viewer: [],
@@ -312,6 +333,13 @@ const MODE_CONFIG: Array<{
     activeClass: 'bg-emerald-800 text-white',
     submitClass: 'bg-emerald-800 hover:bg-emerald-900',
     icon: <Truck className="w-3.5 h-3.5 shrink-0" />,
+  },
+  {
+    id: 'warehouse_inward',
+    label: '101 · Vendor Inward',
+    activeClass: 'bg-blue-700 text-white',
+    submitClass: 'bg-blue-700 hover:bg-blue-800',
+    icon: <ArrowDownToLine className="w-3.5 h-3.5 shrink-0" />,
   },
   {
     id: 'warehouse_rework',
@@ -388,6 +416,7 @@ export const StoreMovementWorkflow: React.FC<StoreMovementWorkflowProps> = ({
   mode,
   onModeChange,
   onSubmitInwardOutward,
+  onSubmitWarehouseInward,
   onSubmitQualityApproval,
   onSubmitFgMovement,
   onSubmitWarehouseMovement,
@@ -777,6 +806,8 @@ export const StoreMovementWorkflow: React.FC<StoreMovementWorkflowProps> = ({
   const effectiveBlocFromReturn = blocLocation === 'MPKW' && blocFromReturn;
   const isCustomerDispatchMode = mode === 'warehouse_ops' && warehouseAction === '601';
   const isCustomerReturnMode = mode === 'warehouse_ops' && warehouseAction === '651';
+  const isWarehouseInward = mode === 'warehouse_inward';
+  const isCustomEntryMode = isCustomerReturnMode || isWarehouseInward;
 
   // Material pool filtered per mode
   const selectableMaterials = useMemo(() => {
@@ -862,7 +893,7 @@ export const StoreMovementWorkflow: React.FC<StoreMovementWorkflowProps> = ({
     return getLocationQty(mat, scrapLocation, scrapSource === 'store' ? 'UNRESTRICTED' : 'BLOC_LOC');
   };
 
-  // Header metadata field definitions (same 4-column structure across ALL 8 movements)
+  // Header metadata field definitions (same 4-column structure across all movements)
   const headerMeta = (() => {
     switch (mode) {
       case 'inward':
@@ -875,6 +906,17 @@ export const StoreMovementWorkflow: React.FC<StoreMovementWorkflowProps> = ({
           secondSuggestions: APPROVED_SUPPLIERS,
           secondRequired: true,
           submitLabel: 'Post 101 Inward',
+        };
+      case 'warehouse_inward':
+        return {
+          title: '101 · Vendor Inward → MPKW / UNRESTRICTED',
+          refLabel: 'Challan / Invoice No.',
+          refPlaceholder: 'Type challan or invoice #',
+          secondLabel: 'Supplier Name',
+          secondPlaceholder: 'Type supplier name...',
+          secondSuggestions: APPROVED_SUPPLIERS,
+          secondRequired: true,
+          submitLabel: 'Post 101 Vendor Inward',
         };
       case 'quality_approval':
         return {
@@ -1350,7 +1392,7 @@ export const StoreMovementWorkflow: React.FC<StoreMovementWorkflowProps> = ({
       const effectiveQty = mode === 'quality_approval' ? q + q2 : q;
       if (effectiveQty <= 0) return;
 
-      if (isCustomerReturnMode && r.isCustomFg) {
+      if (isCustomEntryMode && r.isCustomFg) {
         const skuClean = (r.customSku || '').trim();
         const nameClean = (r.customName || '').trim();
         if (!skuClean || !nameClean) return;
@@ -1366,7 +1408,7 @@ export const StoreMovementWorkflow: React.FC<StoreMovementWorkflowProps> = ({
       if (!mat) return;
       validLines += 1;
       const price =
-        mode === 'inward' || isCustomerReturnMode
+        mode === 'inward' || isCustomerReturnMode || isWarehouseInward
           ? r.unitPrice.trim() !== ''
             ? Number(r.unitPrice)
             : resolveMaterialUnitPrice(mat, fgSalesPriceMap)
@@ -1376,7 +1418,7 @@ export const StoreMovementWorkflow: React.FC<StoreMovementWorkflowProps> = ({
       }
     });
     return { validLines, totalValue };
-  }, [rows, materialsById, mode, isCustomerReturnMode, fgSalesPriceMap]);
+  }, [rows, materialsById, mode, isCustomerReturnMode, isWarehouseInward, isCustomEntryMode, fgSalesPriceMap]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1389,6 +1431,85 @@ export const StoreMovementWorkflow: React.FC<StoreMovementWorkflowProps> = ({
     }
     if (headerMeta.secondRequired && !secondField.trim()) {
       setError(`${headerMeta.secondLabel} is required.`);
+      return;
+    }
+
+    if (isWarehouseInward) {
+      const payloadItems: WarehouseInwardPayload['items'] = [];
+      const seenSkus = new Set<string>();
+
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i];
+        const custom = Boolean(row.isCustomFg);
+        const sku = (row.customSku || '').trim().toUpperCase();
+        const customName = (row.customName || '').trim();
+        const matchedCustom = custom && sku ? materialsBySkuUpper.get(sku) : undefined;
+        const mat = custom ? matchedCustom : materialsById.get(row.materialId);
+
+        if (custom && !sku) {
+          setError(`Row ${i + 1}: Enter an item code.`);
+          return;
+        }
+        if (custom && !matchedCustom && !customName) {
+          setError(`Row ${i + 1} (${sku}): Enter an item description.`);
+          return;
+        }
+        if (!custom && !mat) {
+          setError(`Row ${i + 1}: Select a material or enter a custom item.`);
+          return;
+        }
+        const itemSku = mat?.sku || sku;
+        if (seenSkus.has(itemSku.toUpperCase())) {
+          setError(`Row ${i + 1} (${itemSku}): Duplicate item code in this receipt.`);
+          return;
+        }
+        seenSkus.add(itemSku.toUpperCase());
+
+        const quantity = Number(row.quantity);
+        if (!Number.isFinite(quantity) || quantity <= 0) {
+          setError(`Row ${i + 1} (${itemSku}): Enter a valid quantity.`);
+          return;
+        }
+        const rate =
+          row.unitPrice.trim() === '' ? (mat?.unitPrice ?? 0) : Number(row.unitPrice);
+        if (!Number.isFinite(rate) || rate < 0) {
+          setError(`Row ${i + 1} (${itemSku}): Enter a valid invoice price.`);
+          return;
+        }
+
+        payloadItems.push({
+          ...(mat ? { materialId: mat.id } : {}),
+          ...(!mat
+            ? {
+                customMaterial: {
+                  sku,
+                  name: customName,
+                  unit: row.customUnit || 'Pcs',
+                },
+              }
+            : {}),
+          quantity,
+          invoiceUnitPrice: Number(rate.toFixed(2)),
+          batchOrLot: row.batchOrLot.trim(),
+        });
+      }
+
+      const result = onSubmitWarehouseInward({
+        reference: reference.trim(),
+        supplier: secondField.trim(),
+        date,
+        remarks: remarks.trim(),
+        items: payloadItems,
+      });
+      if (!result.ok) {
+        setError(result.error || 'Unable to post warehouse inward.');
+        return;
+      }
+      setSuccessMsg(`Posted ${payloadItems.length} item(s) under ${reference.trim()}.`);
+      setReference('');
+      setSecondField('');
+      setRemarks('');
+      setRows([createEmptyRow()]);
       return;
     }
 
@@ -2554,21 +2675,23 @@ export const StoreMovementWorkflow: React.FC<StoreMovementWorkflowProps> = ({
               <span className="text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
                 MATERIAL LIST ({rows.length})
               </span>
-              {isCustomerReturnMode && (
+              {isCustomEntryMode && (
                 <span className="text-[11px] text-orange-700">
-                  Custom FGs entered here are automatically added to the Material List
+                  {isWarehouseInward
+                    ? 'Direct inward to MPKW / UNRESTRICTED · Unlisted items are added automatically'
+                    : 'Custom FGs entered here are automatically added to the Material List'}
                 </span>
               )}
             </div>
             <div className="flex items-center gap-2">
-              {isCustomerReturnMode && (
+              {isCustomEntryMode && (
                 <button
                   type="button"
                   onClick={handleAddCustomFgRow}
                   className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-orange-800 bg-orange-50 hover:bg-orange-100 border border-orange-300 rounded-md whitespace-nowrap"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Add Custom FG</span>
+                  <span>{isWarehouseInward ? 'Add Custom Item' : 'Add Custom FG'}</span>
                 </button>
               )}
               <button
@@ -2590,17 +2713,21 @@ export const StoreMovementWorkflow: React.FC<StoreMovementWorkflowProps> = ({
                   <th className="py-2 px-2.5 min-w-[145px] whitespace-nowrap">Item Code</th>
                   <th className="py-2 px-2.5 min-w-[215px] whitespace-nowrap">Item Description</th>
 
-                  {mode === 'inward' && (
+                  {(mode === 'inward' || isWarehouseInward) && (
                     <>
                       <th className="py-2 px-2.5 min-w-[210px] whitespace-nowrap">
                         PO Sideline (PO Qty · Price)
                       </th>
-                      <th className="py-2 px-2.5 w-24 text-right whitespace-nowrap">Qty → QI</th>
+                      <th className="py-2 px-2.5 w-24 text-right whitespace-nowrap">
+                        {isWarehouseInward ? 'Qty → Unrest.' : 'Qty → QI'}
+                      </th>
                       <th className="py-2 px-2.5 w-28 text-right whitespace-nowrap">Inv. Price (₹)</th>
                       <th className="py-2 px-2.5 w-28 whitespace-nowrap">
                         Batch / Lot No. <span className="font-normal text-slate-400">(Opt.)</span>
                       </th>
-                      <th className="py-2 px-2.5 w-20 text-right whitespace-nowrap">Bloc Loc</th>
+                      {mode === 'inward' && (
+                        <th className="py-2 px-2.5 w-20 text-right whitespace-nowrap">Bloc Loc</th>
+                      )}
                       <th className="py-2 px-2.5 w-24 text-right whitespace-nowrap">Value</th>
                     </>
                   )}
@@ -2685,7 +2812,7 @@ export const StoreMovementWorkflow: React.FC<StoreMovementWorkflowProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-200 text-xs">
                 {rows.map((row, idx) => {
-                  const isCustomRow = isCustomerReturnMode && Boolean(row.isCustomFg);
+                  const isCustomRow = isCustomEntryMode && Boolean(row.isCustomFg);
                   const customSkuUpper = (row.customSku || '').trim().toUpperCase();
                   const matchedExistingCustom = isCustomRow && customSkuUpper
                     ? materialsBySkuUpper.get(customSkuUpper)
@@ -2751,8 +2878,8 @@ export const StoreMovementWorkflow: React.FC<StoreMovementWorkflowProps> = ({
                                   customSku: e.target.value.toUpperCase(),
                                 })
                               }
-                              placeholder="Enter Custom FG Code"
-                              aria-label={`Row ${idx + 1} Custom FG Code`}
+                              placeholder={isWarehouseInward ? 'Enter item code' : 'Enter Custom FG Code'}
+                              aria-label={`Row ${idx + 1} ${isWarehouseInward ? 'Item' : 'Custom FG'} Code`}
                               className="w-full px-2 py-1 text-xs font-mono uppercase bg-orange-50/40 border border-orange-300 rounded-md focus:outline-none focus:border-orange-600"
                             />
                             <div className="flex items-center justify-between gap-1">
@@ -2762,7 +2889,9 @@ export const StoreMovementWorkflow: React.FC<StoreMovementWorkflowProps> = ({
                                 </span>
                               ) : (
                                 <span className="text-[10px] font-medium text-orange-700">
-                                  New FG → Material List
+                                  {isWarehouseInward
+                                    ? 'New Item → Material List'
+                                    : 'New FG → Material List'}
                                 </span>
                               )}
                               <button
@@ -2799,7 +2928,7 @@ export const StoreMovementWorkflow: React.FC<StoreMovementWorkflowProps> = ({
                               label={`Row ${idx + 1} Item Code`}
                               placeholder="Enter item code"
                             />
-                            {isCustomerReturnMode && (
+                            {isCustomEntryMode && (
                               <button
                                 type="button"
                                 onClick={() =>
@@ -2813,7 +2942,9 @@ export const StoreMovementWorkflow: React.FC<StoreMovementWorkflowProps> = ({
                                 }
                                 className="text-[10px] font-medium text-orange-700 hover:text-orange-900 hover:underline"
                               >
-                                + Not in list? Enter Custom FG
+                                {isWarehouseInward
+                                  ? '+ Not in list? Enter Custom Item'
+                                  : '+ Not in list? Enter Custom FG'}
                               </button>
                             )}
                           </div>
@@ -2836,8 +2967,12 @@ export const StoreMovementWorkflow: React.FC<StoreMovementWorkflowProps> = ({
                                 onChange={(e) =>
                                   handleUpdateRow(row.rowId, { customName: e.target.value })
                                 }
-                                placeholder="Enter Custom FG Description"
-                                aria-label={`Row ${idx + 1} Custom FG Description`}
+                                placeholder={
+                                  isWarehouseInward
+                                    ? 'Enter item description'
+                                    : 'Enter Custom FG Description'
+                                }
+                                aria-label={`Row ${idx + 1} ${isWarehouseInward ? 'Item' : 'Custom FG'} Description`}
                                 className="flex-1 min-w-0 px-2 py-1 text-xs bg-orange-50/40 border border-orange-300 rounded-md focus:outline-none focus:border-orange-600"
                               />
                               <select
@@ -2847,7 +2982,7 @@ export const StoreMovementWorkflow: React.FC<StoreMovementWorkflowProps> = ({
                                     customUnit: e.target.value as UnitType,
                                   })
                                 }
-                                aria-label={`Row ${idx + 1} Custom FG Unit`}
+                                aria-label={`Row ${idx + 1} ${isWarehouseInward ? 'Item' : 'Custom FG'} Unit`}
                                 className="px-1.5 py-1 text-xs font-mono bg-white border border-slate-300 rounded-md focus:outline-none focus:border-orange-600"
                               >
                                 <option value="Pcs">Pcs</option>
@@ -3051,6 +3186,54 @@ export const StoreMovementWorkflow: React.FC<StoreMovementWorkflowProps> = ({
                             </>
                           );
                         })()}
+
+                      {isWarehouseInward && (
+                        <>
+                          <td className="py-1.5 px-2.5 align-top text-[11px] text-slate-400">
+                            —
+                          </td>
+                          <td className="py-1.5 px-2.5 align-top">
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={row.quantity}
+                              onChange={(e) =>
+                                handleUpdateRow(row.rowId, { quantity: e.target.value })
+                              }
+                              placeholder={mat ? mat.unit : 'Qty'}
+                              className="w-full px-2 py-1 text-xs font-mono text-right border border-slate-300 rounded-md tabular-nums focus:outline-none focus:border-[#0070F2]"
+                            />
+                          </td>
+                          <td className="py-1.5 px-2.5 align-top">
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={row.unitPrice}
+                              onChange={(e) =>
+                                handleUpdateRow(row.rowId, { unitPrice: e.target.value })
+                              }
+                              placeholder={mat ? `${mat.unitPrice}` : 'Rate'}
+                              className="w-full px-2 py-1 text-xs font-mono text-right border border-slate-300 rounded-md tabular-nums focus:outline-none focus:border-[#0070F2]"
+                            />
+                          </td>
+                          <td className="py-1.5 px-2.5 align-top">
+                            <input
+                              type="text"
+                              value={row.batchOrLot}
+                              onChange={(e) =>
+                                handleUpdateRow(row.rowId, { batchOrLot: e.target.value })
+                              }
+                              placeholder="Optional"
+                              className="w-full px-2 py-1 text-xs font-mono border border-slate-300 rounded-md focus:outline-none focus:border-[#0070F2]"
+                            />
+                          </td>
+                          <td className="py-1.5 px-2.5 pt-2 text-right font-mono text-slate-700 tabular-nums whitespace-nowrap">
+                            {lineVal > 0 ? formatCurrencyINR(lineVal) : '—'}
+                          </td>
+                        </>
+                      )}
 
                       {mode === 'quality_approval' && (
                         <>

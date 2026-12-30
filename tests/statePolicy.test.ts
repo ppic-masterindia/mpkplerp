@@ -9,6 +9,7 @@ import {
 
 const admin = { userId: 'admin-1', name: 'Admin User', roles: ['admin'] };
 const store = { userId: 'store-1', name: 'Store User', roles: ['store'] };
+const warehouse = { userId: 'warehouse-1', name: 'Warehouse User', roles: ['warehouse'] };
 
 interface TestState extends Record<string, unknown> {
   users: Array<{ id: string; username: string; password: string; isActive: boolean }>;
@@ -116,6 +117,83 @@ test('store updates require allowed material fields and an attributable movement
   const unattributed = structuredClone(next);
   unattributed.transactions[0].operatorName = 'Someone Else';
   assert.equal(authorizeStateUpdate(current, unattributed, store).allowed, false);
+});
+
+test('warehouse vendor inward can add custom FG material directly to MPKW unrestricted', () => {
+  const current = state();
+  const next = structuredClone(current);
+  next.materials.push({
+    id: 'custom-1',
+    sku: 'FG-CUSTOM',
+    name: 'Custom Dispatch Item',
+    grade: 'Custom FG (Vendor Inward)',
+    materialCategory: 'FG',
+    currentStock: 0,
+    qualityInspectionQty: 0,
+    blocLocQty: 0,
+    mpkpUnrestrictedQty: 0,
+    mpkpQualInsQty: 0,
+    mpkpBlocLocQty: 0,
+    mpkwUnrestrictedQty: 6,
+    mpkwReserveQty: 0,
+    mpkwBlocLocQty: 0,
+    mpkwReturnQty: 0,
+    mpkwReworkQty: 0,
+    unit: 'Pcs',
+    minReorderLevel: 0,
+    binLocation: 'MPKW',
+    unitPrice: 125,
+    lastUpdatedBy: warehouse.name,
+    lastUpdatedAt: '2026-12-30T00:00:00.000Z',
+  });
+  next.transactions.push({
+    id: 'vendor-inward-1',
+    type: 'INWARD',
+    movementCode: '101',
+    factoryLocation: 'MPKW',
+    fromLocation: 'VENDOR',
+    toLocation: 'MPKW / UNRESTRICTED',
+    materialId: 'custom-1',
+    quantity: 6,
+    previousStock: 0,
+    resultingStock: 6,
+    unitPrice: 125,
+    operatorName: warehouse.name,
+    operatorRole: 'warehouse',
+  });
+
+  assert.equal(authorizeStateUpdate(current, next, warehouse).allowed, true);
+
+  const wrongDestination = structuredClone(next);
+  wrongDestination.transactions[0].toLocation = 'MPKS / QUAL INS';
+  assert.equal(authorizeStateUpdate(current, wrongDestination, warehouse).allowed, false);
+});
+
+test('warehouse vendor inward may update an existing item rate with its MPKW movement', () => {
+  const current = state();
+  current.materials[0].mpkwUnrestrictedQty = 2;
+  const next = structuredClone(current);
+  next.materials[0].mpkwUnrestrictedQty = 5;
+  next.materials[0].unitPrice = 18;
+  next.transactions = [
+    {
+      id: 'warehouse-inward-existing',
+      type: 'INWARD',
+      movementCode: '101',
+      factoryLocation: 'MPKW',
+      fromLocation: 'VENDOR',
+      toLocation: 'MPKW / UNRESTRICTED',
+      materialId: 'm1',
+      quantity: 3,
+      previousStock: 2,
+      resultingStock: 5,
+      unitPrice: 18,
+      operatorName: warehouse.name,
+      operatorRole: 'warehouse',
+    },
+  ];
+
+  assert.equal(authorizeStateUpdate(current, next, warehouse).allowed, true);
 });
 
 test('non-admin users cannot post direct physical-count stock overrides', () => {

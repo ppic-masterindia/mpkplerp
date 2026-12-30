@@ -395,7 +395,21 @@ function authorizeMaterialChanges(
     for (const field of new Set([...Object.keys(current), ...Object.keys(incoming)])) {
       if (stableJson(current[field]) === stableJson(incoming[field])) continue;
       const allowedRoles = materialFieldRoles[field];
-      if (!allowedRoles || !allowedRoles.some((role) => roles.has(role))) {
+      const allowedWarehouseInwardPriceUpdate =
+        field === 'unitPrice' &&
+        roles.has('warehouse') &&
+        newTransactions.some(
+          (transaction) =>
+            String(transaction.materialId || '') === id &&
+            String(transaction.movementCode || '') === '101' &&
+            transaction.factoryLocation === 'MPKW' &&
+            transaction.toLocation === 'MPKW / UNRESTRICTED' &&
+            Number(transaction.unitPrice) === Number(incoming.unitPrice)
+        );
+      if (
+        (!allowedRoles || !allowedRoles.some((role) => roles.has(role))) &&
+        !allowedWarehouseInwardPriceUpdate
+      ) {
         return { allowed: false, error: `Your account cannot change material field "${field}".` };
       }
       if (
@@ -414,6 +428,45 @@ function authorizeMaterialChanges(
     changedSections.has('bomItems') || changedSections.has('sfgBomItems');
   for (const [id, material] of incomingById) {
     if (currentById.has(id)) continue;
+    const warehouseInward = newTransactions.find(
+      (transaction) =>
+        String(transaction.materialId || '') === id &&
+        transaction.type === 'INWARD' &&
+        String(transaction.movementCode || '') === '101' &&
+        transaction.factoryLocation === 'MPKW' &&
+        transaction.fromLocation === 'VENDOR' &&
+        transaction.toLocation === 'MPKW / UNRESTRICTED' &&
+        transaction.previousStock === 0 &&
+        Number(transaction.resultingStock) === Number(material.mpkwUnrestrictedQty || 0)
+    );
+    const warehouseInwardStockIsValid = [...stockFields].every((field) =>
+      field === 'mpkwUnrestrictedQty'
+        ? Number(material[field] || 0) > 0
+        : Number(material[field] || 0) === 0
+    );
+    if (
+      roles.has('warehouse') &&
+      warehouseInward &&
+      warehouseInwardStockIsValid &&
+      Number(material.mpksReserveQty || 0) === 0 &&
+      Number(material.mpkpReserveQty || 0) === 0 &&
+      Number(material.mpkwReserveQty || 0) === 0 &&
+      (!Array.isArray(material.mpksReservations) || material.mpksReservations.length === 0) &&
+      (!Array.isArray(material.mpkpReservations) || material.mpkpReservations.length === 0) &&
+      (!Array.isArray(material.mpkwReservations) || material.mpkwReservations.length === 0) &&
+      material.materialCategory === 'FG' &&
+      material.grade === 'Custom FG (Vendor Inward)' &&
+      material.binLocation === 'MPKW' &&
+      typeof material.sku === 'string' &&
+      material.sku.trim().length > 0 &&
+      typeof material.name === 'string' &&
+      material.name.trim().length > 0 &&
+      ['Kg', 'Pcs', 'Nos', 'Sets'].includes(String(material.unit)) &&
+      Number.isFinite(Number(material.unitPrice)) &&
+      Number(material.unitPrice) >= 0
+    ) {
+      continue;
+    }
     if (
       !bomChanged ||
       !roles.has('admin') ||
@@ -447,6 +500,19 @@ function authorizeTransactions(
     return { allowed: false, error: 'Transaction IDs must be present and unique.' };
   }
   const changedMaterials = getChangedStockMaterialIds(currentMaterials, incomingMaterials);
+  const currentMaterialIds = new Set(
+    Array.isArray(currentMaterials)
+      ? currentMaterials.filter(isRecord).map((material) => String(material.id || ''))
+      : []
+  );
+  const addedMaterialIds = new Set(
+    Array.isArray(incomingMaterials)
+      ? incomingMaterials
+          .filter(isRecord)
+          .map((material) => String(material.id || ''))
+          .filter((materialId) => materialId && !currentMaterialIds.has(materialId))
+      : []
+  );
   for (const [id, current] of currentById) {
     const incoming = incomingById.get(id);
     if (!incoming || stableJson(current) !== stableJson(incoming)) {
@@ -456,13 +522,21 @@ function authorizeTransactions(
 
   for (const [id, transaction] of incomingById) {
     if (currentById.has(id)) continue;
-    const transactionRoles = movementCodeRoles[String(transaction.movementCode || '')];
+    const movementCode = String(transaction.movementCode || '');
+    const transactionRoles = movementCodeRoles[movementCode];
+    const authorizedWarehouseInward =
+      movementCode === '101' &&
+      roles.has('warehouse') &&
+      transaction.factoryLocation === 'MPKW' &&
+      transaction.fromLocation === 'VENDOR' &&
+      transaction.toLocation === 'MPKW / UNRESTRICTED';
     if (
       !id ||
       transaction.operatorName !== actor.name ||
       !roles.has(String(transaction.operatorRole || '')) ||
-      !transactionRoles?.some((role) => roles.has(role)) ||
-      !changedMaterials.has(String(transaction.materialId || ''))
+      (!transactionRoles?.some((role) => roles.has(role)) && !authorizedWarehouseInward) ||
+      (!changedMaterials.has(String(transaction.materialId || '')) &&
+        !addedMaterialIds.has(String(transaction.materialId || '')))
     ) {
       return { allowed: false, error: 'The transaction is not authorized for this account.' };
     }

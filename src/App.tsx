@@ -84,6 +84,7 @@ import type {
   FgMovementPayload,
   InwardOutwardBatchPayload,
   StoreMovementMode,
+  WarehouseInwardPayload,
   WarehouseMovementPayload,
   WarehouseReworkPayload,
 } from './components/StoreMovementWorkflow';
@@ -3007,6 +3008,183 @@ export default function App() {
       'success',
       `311 FG Transferred (MPKP → MPKW)`,
       `${target.sku}: ${payload.quantity} ${target.unit} moved into MPKW / UNRESTRICTED`
+    );
+    return { ok: true };
+  };
+
+  const handleWarehouseInward = (
+    payload: WarehouseInwardPayload
+  ): { ok: boolean; error?: string } => {
+    if (!activeUser || !hasRoleOrAdmin(activeUser.roles, 'warehouse')) {
+      return {
+        ok: false,
+        error: 'Only Warehouse Department (MPKW) or Admin can post 101 Vendor Inward receipts.',
+      };
+    }
+    if (!payload.reference.trim()) {
+      return { ok: false, error: 'Challan / Invoice Number is required.' };
+    }
+    if (!payload.supplier.trim()) {
+      return { ok: false, error: 'Supplier Name is required.' };
+    }
+    if (payload.items.length === 0) {
+      return { ok: false, error: 'Add at least one item to receive.' };
+    }
+
+    const now = new Date();
+    const chosenDate = payload.date
+      ? new Date(`${payload.date}T${now.toTimeString().slice(0, 8)}`)
+      : now;
+    const timestamp = Number.isNaN(chosenDate.getTime())
+      ? now.toISOString()
+      : chosenDate.toISOString();
+    const materialsById = new Map(store.materials.map((material) => [material.id, material]));
+    const materialsBySku = new Map(
+      store.materials.map((material) => [material.sku.trim().toUpperCase(), material])
+    );
+    const seenSkus = new Set<string>();
+    const newMaterials: RawMaterial[] = [];
+    const updatedMaterials = new Map<string, RawMaterial>();
+    const transactions: Transaction[] = [];
+
+    for (let i = 0; i < payload.items.length; i += 1) {
+      const item = payload.items[i];
+      if (!Number.isFinite(item.quantity) || item.quantity <= 0) {
+        return { ok: false, error: `Line ${i + 1}: Quantity must be greater than zero.` };
+      }
+      if (!Number.isFinite(item.invoiceUnitPrice) || item.invoiceUnitPrice < 0) {
+        return { ok: false, error: `Line ${i + 1}: Invoice price must be zero or positive.` };
+      }
+
+      const custom = item.customMaterial;
+      const sku = (custom?.sku || '').trim().toUpperCase();
+      const skuKey = (custom?.sku || materialsById.get(item.materialId || '')?.sku || '')
+        .trim()
+        .toUpperCase();
+      if (!skuKey) {
+        return { ok: false, error: `Line ${i + 1}: Material or custom item code is required.` };
+      }
+      if (seenSkus.has(skuKey)) {
+        return { ok: false, error: `Line ${i + 1} (${skuKey}): Duplicate item code in receipt.` };
+      }
+      seenSkus.add(skuKey);
+
+      let target = item.materialId ? materialsById.get(item.materialId) : undefined;
+      if (custom) {
+        target = materialsBySku.get(sku) || target;
+        if (!sku || !custom.name.trim()) {
+          return { ok: false, error: `Line ${i + 1}: Custom item code and description are required.` };
+        }
+      }
+      if (!target && !custom) {
+        return { ok: false, error: `Line ${i + 1}: Selected material no longer exists.` };
+      }
+      if (!target && custom) {
+        target = {
+          id: createUniqueId('MAT'),
+          sku,
+          name: custom.name.trim(),
+          grade: 'Custom FG (Vendor Inward)',
+          materialCategory: 'FG',
+          currentStock: 0,
+          qualityInspectionQty: 0,
+          blocLocQty: 0,
+          mpkpUnrestrictedQty: 0,
+          mpkpQualInsQty: 0,
+          mpkpBlocLocQty: 0,
+          mpkwUnrestrictedQty: 0,
+          mpkwReserveQty: 0,
+          mpkwBlocLocQty: 0,
+          mpkwReturnQty: 0,
+          mpkwReworkQty: 0,
+          unit: custom.unit,
+          minReorderLevel: 0,
+          binLocation: 'MPKW',
+          unitPrice: item.invoiceUnitPrice,
+          lastUpdatedBy: activeUser.name,
+          lastUpdatedAt: timestamp,
+        };
+        newMaterials.push(target);
+        materialsById.set(target.id, target);
+        materialsBySku.set(sku, target);
+      }
+
+      if (!target) {
+        return { ok: false, error: `Line ${i + 1}: Unable to resolve the received item.` };
+      }
+      const resolvedTarget = target;
+      const current = updatedMaterials.get(resolvedTarget.id) || resolvedTarget;
+      const previousStock = current.mpkwUnrestrictedQty || 0;
+      const resultingStock = Number((previousStock + item.quantity).toFixed(2));
+      const unitPrice = Number(item.invoiceUnitPrice.toFixed(2));
+      const batchOrLot = (item.batchOrLot || '').trim();
+      const receivedMaterial: RawMaterial = {
+        ...current,
+        mpkwUnrestrictedQty: resultingStock,
+        unitPrice,
+        lastUpdatedBy: activeUser.name,
+        lastUpdatedAt: timestamp,
+      };
+      updatedMaterials.set(resolvedTarget.id, receivedMaterial);
+
+      transactions.push({
+        id: createUniqueId('TXN'),
+        timestamp,
+        type: 'INWARD',
+        movementCode: '101',
+        factoryLocation: 'MPKW',
+        fromLocation: 'VENDOR',
+        toLocation: 'MPKW / UNRESTRICTED',
+        materialId: resolvedTarget.id,
+        sku: resolvedTarget.sku,
+        materialName: resolvedTarget.name,
+        quantity: item.quantity,
+        unit: resolvedTarget.unit,
+        previousStock,
+        resultingStock,
+        previousUnitPrice: current.unitPrice,
+        unitPrice,
+        reference: payload.reference.trim(),
+        counterparty: payload.supplier.trim(),
+        batchOrLot,
+        documentDate: payload.date || undefined,
+        userRemarks: payload.remarks.trim() || undefined,
+        extraDetails: {
+          'Challan / Invoice No.': payload.reference.trim(),
+          'Supplier Name': payload.supplier.trim(),
+          'Receipt Location': 'MPKW / UNRESTRICTED',
+          'Invoice Rate': `₹${unitPrice.toFixed(2)} / ${resolvedTarget.unit}`,
+          ...(batchOrLot ? { 'Batch / Lot No.': batchOrLot } : {}),
+          ...(newMaterials.some((material) => material.id === resolvedTarget.id)
+            ? { 'Added to Material List': 'Yes (Custom Item)' }
+            : {}),
+        },
+        remarks: [
+          payload.remarks.trim(),
+          `Vendor inward posted directly to MPKW / UNRESTRICTED`,
+          `Invoice Rate: ₹${unitPrice.toFixed(2)}/${resolvedTarget.unit}`,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        operatorName: activeUser.name,
+        operatorRole: activeUser.role,
+      });
+    }
+
+    setStore((prev) => ({
+      ...prev,
+      materials: [
+        ...prev.materials.map((material) => updatedMaterials.get(material.id) || material),
+        ...newMaterials
+          .map((material) => updatedMaterials.get(material.id) || material)
+          .filter((material) => !prev.materials.some((existing) => existing.id === material.id)),
+      ],
+      transactions: [...transactions.reverse(), ...prev.transactions],
+    }));
+    pushToast(
+      'success',
+      '101 Vendor Inward Posted → MPKW / UNRESTRICTED',
+      `${payload.reference.trim()} · ${transactions.length} item(s) received from ${payload.supplier.trim()}`
     );
     return { ok: true };
   };
@@ -9450,6 +9628,7 @@ export default function App() {
               mode={storeMovementMode}
               onModeChange={setStoreMovementMode}
               onSubmitInwardOutward={handlePostMovement}
+              onSubmitWarehouseInward={handleWarehouseInward}
               onSubmitQualityApproval={handleQualityApproval}
               onSubmitFgMovement={handleFgMovement}
               onSubmitWarehouseMovement={handleWarehouseMovement}
