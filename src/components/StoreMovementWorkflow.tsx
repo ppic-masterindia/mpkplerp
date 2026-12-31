@@ -820,7 +820,7 @@ export const StoreMovementWorkflow: React.FC<StoreMovementWorkflowProps> = ({
     if (mode === 'warehouse_ops') {
       return warehouseAction === '601' && warehouseDispatchSource === 'RESERVE'
         ? fgMaterials.filter((m) => (m.mpkwReserveQty || 0) > 0)
-        : fgMaterials;
+        : materials.filter((m) => (m.mpkwUnrestrictedQty || 0) > 0);
     }
     if (mode === 'warehouse_rework') {
       if (reworkAction === 'unrestricted_to_rework') {

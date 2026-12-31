@@ -57,6 +57,7 @@ import {
   getPressedSfgRecipesForFg,
   getSfgReplacedRmCodesForFg,
 } from './sfgBom';
+import { mergeConcurrentStoreStates } from './stateMerge';
 
 function mergeDefaultFgMaterials(existing: RawMaterial[]): {
   materials: RawMaterial[];
@@ -569,8 +570,10 @@ function readLegacyLocalStorage(): PersistedStoreState | null {
 }
 
 let dbPromise: Promise<IDBDatabase> | null = null;
-let writeQueue: Promise<{ ok: boolean; error?: string }> = Promise.resolve({ ok: true });
+let writeQueue: Promise<{ ok: boolean; error?: string; state?: PersistedStoreState }> =
+  Promise.resolve({ ok: true });
 let serverRevision: string | null = null;
+let serverSnapshot: PersistedStoreState | null = null;
 
 function parseServerRevision(value: unknown): string | null {
   if (typeof value === 'string' && /^[1-9]\d*$/.test(value)) return value;
@@ -585,6 +588,34 @@ function updateServerRevision(value: unknown): boolean {
   if (!revision) return false;
   serverRevision = revision;
   return true;
+}
+
+async function fetchLatestServerSnapshot(): Promise<{
+  ok: boolean;
+  state?: PersistedStoreState;
+  error?: string;
+}> {
+  const response = await fetch('/api/state', { credentials: 'include' });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    return { ok: false, error: body.error || 'Unable to refresh the latest ERP data.' };
+  }
+  if (!updateServerRevision(body.revision)) {
+    return { ok: false, error: 'The ERP server returned an invalid state revision.' };
+  }
+  const state = body.state as PersistedStoreState;
+  const sessionUserId = typeof body.session?.userId === 'string' ? body.session.userId : null;
+  const sessionUser = state.users.find((user) => user.id === sessionUserId && user.isActive);
+  if (!sessionUser) {
+    return { ok: false, error: 'Could not verify your session while refreshing ERP data.' };
+  }
+  const stateForUser: PersistedStoreState = {
+    ...state,
+    activeRole: sessionUser.role,
+    activeUserId: sessionUser.id,
+  };
+  serverSnapshot = stateForUser;
+  return { ok: true, state: stateForUser };
 }
 
 function isIndexedDbAvailable(): boolean {
@@ -1282,10 +1313,11 @@ export async function loginToServer(
     if (!updateServerRevision(stateBody.revision)) {
       return { ok: false, error: 'The ERP server returned an invalid state revision.' };
     }
+    serverSnapshot = stateBody.state as PersistedStoreState;
     return {
       ok: true,
       user: loginBody.user as UserAccount,
-      state: stateBody.state as PersistedStoreState,
+      state: serverSnapshot,
     };
   } catch (error) {
     return {
@@ -1354,6 +1386,7 @@ export async function checkCloudSession(): Promise<{
 
 export async function logoutFromServer(): Promise<void> {
   serverRevision = null;
+  serverSnapshot = null;
   try {
     await fetch('/api/auth/logout', {
       method: 'POST',
@@ -1399,10 +1432,11 @@ export async function createInitialAdmin(
     if (!updateServerRevision(body.revision)) {
       return { ok: false, error: 'The ERP server returned an invalid state revision.' };
     }
+    serverSnapshot = body.state as PersistedStoreState;
     return {
       ok: true,
       user: body.user as UserAccount,
-      state: body.state as PersistedStoreState,
+      state: serverSnapshot,
     };
   } catch (error) {
     return {
@@ -1453,6 +1487,7 @@ export async function initStoreStateAsync(
     if (!sessionUser) {
       throw new Error('The ERP server returned an invalid authenticated session.');
     }
+    serverSnapshot = state;
     return {
       ...state,
       activeRole: sessionUser.role,
@@ -1467,8 +1502,7 @@ export async function initStoreStateAsync(
 export async function refreshStoreStateAsync(
   knownActiveUserId?: string
 ): Promise<{ ok: boolean; state?: PersistedStoreState; error?: string }> {
-  const pendingWriteResult = await writeQueue;
-  if (!pendingWriteResult.ok) return pendingWriteResult;
+  await writeQueue;
 
   const state = await initStoreStateAsync(knownActiveUserId);
   if (!state.activeUserId) {
@@ -1483,42 +1517,83 @@ export async function refreshStoreStateAsync(
 export function syncStoreStateAsync(
   prev: PersistedStoreState,
   next: PersistedStoreState
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; error?: string; state?: PersistedStoreState }> {
   writeQueue = writeQueue
     .then(async () => {
       try {
         if (!serverRevision) {
           return { ok: false, error: 'Sign in again before saving to the central ERP database.' };
         }
-        const response = await fetch('/api/state', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({ state: next, expectedRevision: serverRevision }),
-        });
-        if (response.ok) {
-          const body = await response.json().catch(() => ({}));
-          if (!updateServerRevision(body.revision)) {
-            return { ok: false, error: 'The ERP server returned an invalid state revision.' };
+        let stateToSave = next;
+        if (serverSnapshot) {
+          let rebased = mergeConcurrentStoreStates(prev, next, serverSnapshot);
+          if (!rebased.ok) {
+            const latest = await fetchLatestServerSnapshot();
+            if (!latest.ok || !latest.state) {
+              return { ok: false, error: latest.error || rebased.error };
+            }
+            rebased = mergeConcurrentStoreStates(prev, next, latest.state);
+            if (!rebased.ok) {
+              return {
+                ok: false,
+                error: `This entry overlaps newer ERP data and was not saved. Verify the latest stock and re-enter it. ${rebased.error}`,
+                state: latest.state,
+              };
+            }
           }
-          await replaceAllInDatabase(next).catch(() => undefined);
-          return { ok: true };
+          stateToSave = rebased.state;
         }
-        const body = await response.json().catch(() => ({}));
-        if (response.status === 401) {
-          return { ok: false, error: 'Session expired. Sign in again to save changes.' };
-        }
-        if (response.status === 409) {
+
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const response = await fetch('/api/state', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ state: stateToSave, expectedRevision: serverRevision }),
+          });
+          const body = await response.json().catch(() => ({}));
+          if (response.ok) {
+            if (!updateServerRevision(body.revision)) {
+              return { ok: false, error: 'The ERP server returned an invalid state revision.' };
+            }
+            serverSnapshot = stateToSave;
+            await replaceAllInDatabase(stateToSave).catch(() => undefined);
+            return { ok: true };
+          }
+          if (response.status === 401) {
+            return { ok: false, error: 'Session expired. Sign in again to save changes.' };
+          }
+          if (response.status === 409 && attempt === 0) {
+            const latest = await fetchLatestServerSnapshot();
+            if (!latest.ok || !latest.state) {
+              return {
+                ok: false,
+                error: latest.error || 'Unable to refresh ERP data after a save conflict.',
+              };
+            }
+            const rebased = mergeConcurrentStoreStates(prev, next, latest.state);
+            if (!rebased.ok) {
+              return {
+                ok: false,
+                error: `This entry overlaps newer ERP data and was not saved. Verify the latest stock and re-enter it. ${rebased.error}`,
+                state: latest.state,
+              };
+            }
+            stateToSave = rebased.state;
+            continue;
+          }
           return {
             ok: false,
             error:
               body.error ||
-              'Another user saved newer ERP data. Your changes were not saved; reload and reapply them.',
+              (response.status === 409
+                ? 'ERP data changed again while saving. Refresh and retry this entry.'
+                : 'Unable to save data to the central ERP database.'),
           };
         }
         return {
           ok: false,
-          error: body.error || 'Unable to save data to the central ERP database.',
+          error: 'ERP data changed again while saving. Refresh and retry this entry.',
         };
       } catch (error) {
         return {
@@ -1551,6 +1626,7 @@ export async function replaceStoreStateAsync(
           if (!updateServerRevision(body.revision)) {
             return { ok: false, error: 'The ERP server returned an invalid state revision.' };
           }
+          serverSnapshot = next;
           await replaceAllInDatabase(next).catch(() => undefined);
           return { ok: true };
         }

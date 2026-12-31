@@ -361,6 +361,7 @@ export default function App() {
   const latestStoreRef = useRef<PersistedStoreState>(store);
   const pendingSyncTimerRef = useRef<number | null>(null);
   const skipNextSyncRef = useRef(false);
+  const saveConflictRef = useRef(false);
   const notificationsRef = useRef<HTMLDivElement | null>(null);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const cloudConnectionWarningRef = useRef(false);
@@ -597,7 +598,17 @@ export default function App() {
       prevStoreRef.current = current;
       syncStoreStateAsync(prev, current).then((res) => {
         if (!res.ok) {
+          if (res.state) {
+            saveConflictRef.current = false;
+            prevStoreRef.current = res.state;
+            skipNextSyncRef.current = true;
+            setStore(res.state);
+          } else {
+            saveConflictRef.current = true;
+          }
           pushToast('error', 'Database Storage Error', res.error);
+        } else {
+          saveConflictRef.current = false;
         }
       });
     }, 120);
@@ -882,6 +893,7 @@ export default function App() {
   }): Promise<{ ok: boolean; error?: string }> => {
     const result = await createInitialAdmin(store, details);
     if (!result.ok || !result.user || !result.state) return result;
+    saveConflictRef.current = false;
     prevStoreRef.current = result.state;
     skipNextSyncRef.current = true;
     setStore(result.state);
@@ -899,6 +911,7 @@ export default function App() {
   }): Promise<{ ok: boolean; user?: UserAccount; state?: unknown; error?: string }> => {
     const result = await loginToServer(username, password);
     if (!result.ok || !result.state || !result.user) return result;
+    saveConflictRef.current = false;
     prevStoreRef.current = result.state;
     skipNextSyncRef.current = true;
     setStore(result.state);
@@ -1036,6 +1049,7 @@ export default function App() {
 
   const clearSignedInState = () => {
     void logoutFromServer();
+    saveConflictRef.current = false;
     setIsNotificationsOpen(false);
     setIsAccountMenuOpen(false);
     setIsChangePasswordOpen(false);
@@ -1074,6 +1088,59 @@ export default function App() {
       void checkConnection();
     }, 5 * 60 * 1000);
     return () => window.clearInterval(intervalId);
+  }, [isHydrated, store.activeUserId]);
+
+  useEffect(() => {
+    if (!isHydrated || !store.activeUserId) return;
+
+    let active = true;
+    let refreshing = false;
+    const refreshLatestState = async () => {
+      if (
+        !active ||
+        refreshing ||
+        saveConflictRef.current ||
+        pendingSyncTimerRef.current !== null
+      ) {
+        return;
+      }
+      const current = latestStoreRef.current;
+      if (prevStoreRef.current !== current) return;
+
+      refreshing = true;
+      try {
+        const result = await refreshStoreStateAsync(current.activeUserId || undefined);
+        if (
+          active &&
+          result.ok &&
+          result.state &&
+          latestStoreRef.current === current &&
+          pendingSyncTimerRef.current === null &&
+          !saveConflictRef.current
+        ) {
+          prevStoreRef.current = result.state;
+          skipNextSyncRef.current = true;
+          setStore(result.state);
+        }
+      } finally {
+        refreshing = false;
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      void refreshLatestState();
+    }, 30_000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') void refreshLatestState();
+    };
+    window.addEventListener('focus', refreshLatestState);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', refreshLatestState);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [isHydrated, store.activeUserId]);
 
   useEffect(() => {
@@ -1146,6 +1213,7 @@ export default function App() {
         return;
       }
       const refreshedStore = refreshResult.state;
+      saveConflictRef.current = false;
       prevStoreRef.current = refreshedStore;
       skipNextSyncRef.current = true;
       setStore(refreshedStore);
